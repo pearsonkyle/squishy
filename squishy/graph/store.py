@@ -8,6 +8,7 @@ All mutation and traversal of shared state is guarded by a single
 from __future__ import annotations
 
 import json
+import re
 import threading
 from collections import defaultdict
 from collections.abc import Iterable
@@ -103,18 +104,30 @@ class CodeGraph:
         q = query.strip().lower()
         if not q:
             return []
+        # "loop temperature" means `_loop_temperature` or `LoopTemperature`:
+        # a query with spaces could never match a symbol by substring, and the
+        # miss handed the model the right name to call again, which Gemma 4
+        # E4B did not do.
+        words = [w for w in re.split(r"[\s\-]+", q) if w]
+        joined = "_".join(words)
         scored: list[tuple[float, Node]] = []
         with self._lock:
             candidates = list(self._nodes.values())
         for node in candidates:
             name = node.name.lower()
             qual = node.node_id.lower()
-            if name == q or qual.endswith(f"::{q}") or qual.endswith(f".{q}"):
+            bare = name.strip("_")
+            if (
+                name == q or bare == joined or qual.endswith(f"::{q}")
+                or qual.endswith(f".{q}")
+            ):
                 score = 3.0
-            elif name.startswith(q):
+            elif name.startswith(q) or bare.startswith(joined):
                 score = 2.0
-            elif q in name or q in qual:
+            elif q in name or q in qual or (len(words) > 1 and joined in name):
                 score = 1.0
+            elif len(words) > 1 and all(w in name for w in words):
+                score = 0.5
             else:
                 continue
             scored.append((score - len(name) / 1000.0, node))

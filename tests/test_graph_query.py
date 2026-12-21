@@ -108,3 +108,31 @@ def test_outline_lists_spans_and_nested_methods(sample_repo: Path) -> None:
     assert "class UserService" in out
     assert "def greet" in out
     assert "L" in out, "line spans are the point — they make a follow-up read exact"
+
+
+
+def test_a_multi_word_query_finds_the_snake_case_symbol(tmp_path) -> None:
+    """gemma4-e4b exploring squishy asked explore("loop temperature") and was
+    told "No symbols match ... Closest names: _loop_temperature". It never
+    made the second call, so the right answer was one round trip away."""
+    from squishy.graph import build_repo_graph
+    from squishy.graph.query import explore
+
+    (tmp_path / "agent.py").write_text(
+        "class Agent:\n"
+        "    def _loop_temperature(self):\n        return 1.0\n\n"
+        "    def loop_once(self):\n        return self._loop_temperature()\n"
+    )
+    graph = build_repo_graph(tmp_path)
+    out = explore(graph, tmp_path, "loop temperature")
+    assert "No symbols match" not in out
+    assert "def _loop_temperature" in out
+    assert "def loop_once" not in out
+
+
+def test_a_multi_word_query_matches_camel_case(sample_repo) -> None:
+    from squishy.graph import build_repo_graph
+    from squishy.graph.query import explore
+
+    out = explore(build_repo_graph(sample_repo), sample_repo, "admin service")
+    assert "class AdminService" in out
