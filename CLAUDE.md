@@ -218,6 +218,10 @@ index answers *where does this live*; the graph answers *who calls this* and
   edit `explore` showed the old source at the old line numbers and
   `edit_file`'s symbol hint pointed at spans that had moved. A full rebuild
   is ~2 s for squishy's 149 files; new files wait for `/init`.
+- A multi-word query matches the joined name (`loop temperature` ->
+  `_loop_temperature`, `admin service` -> `AdminService`), then any name that
+  contains every word. Gemma 4 E4B was told "no symbols match" with the right
+  name listed as closest and never made the second call.
 - A miss returns the nearest names from the graph (`difflib`), not "try a
   shorter substring" -- advice the model cannot act on without another round
   trip, which on qiskit-terra-5662 produced the same failing query three times.
@@ -292,6 +296,15 @@ working directory" -- the harness refusing the action it had just demanded.
 scratch dir; everything else still has to stay in the repo. Both
 `tempfile.gettempdir()` and a literal `/tmp` count, because they are the same
 directory in every bench container and different ones on macOS.
+
+A read that does not fit the output cap returns the longest prefix of whole
+lines that does, with `returned_lines` set to match and a note naming the
+range shown and the `offset` to continue from (Pi's read tool does the same).
+Left to `_short_json` the body was snipped in the middle while
+`returned_lines` still claimed every line, and Gemma 4 E4B took a fragment of
+a 6000-line log for the whole file. `search_files` passes `--with-filename`
+to ripgrep: given one file, rg dropped the name and the parser read a
+timestamp as the line number.
 
 `read_file` returns an outline instead of a body only when the body exceeds
 the run's output cap and the graph covers the file. Measured, after shipping
