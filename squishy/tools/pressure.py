@@ -29,7 +29,7 @@ from __future__ import annotations
 import json
 import re
 
-from squishy.loopguard import LoopFinding
+from squishy.loopguard import LoopFinding, is_transient
 from squishy.tools.base import ToolContext, ToolResult
 
 # Consecutive commands with nothing edited before the harness says so. Eight
@@ -136,6 +136,16 @@ def loop_note(finding: LoopFinding, level: int) -> str:
     return text
 
 
+# A held lock or a rate limit says "try again" and means it. The loop guard
+# only speaks at the third repeat, and gemma4-e4b gave up after the second
+# identical failure on trap-flaky-check with nothing to say a retry was the
+# fix. Once the guard fires, its own transient branch takes over.
+RETRY_NOTE = (
+    "[retry] This error says it is temporary. Run the same command again "
+    "(a couple of tries) before giving up or working around it."
+)
+
+
 def record_outcome(ctx: ToolContext, name: str, result: ToolResult) -> None:
     """Update the edit/probe counters from one completed tool call.
 
@@ -230,6 +240,9 @@ def apply(
         ctx.last_loop_note = loop_note(finding, ctx.loop_guard.streak)
         parts.append(ctx.last_loop_note)
         tags.append("loop")
+    elif not result.success and is_transient(result.error):
+        parts.append(RETRY_NOTE)
+        tags.append("retry")
     elif repeat:
         parts.append(repeat)
         tags.append("repeat")
@@ -248,6 +261,6 @@ def apply(
 
 
 __all__ = [
-    "PROBE_LIMIT", "apply", "budget_notice", "loop_note", "pressure_note",
+    "PROBE_LIMIT", "RETRY_NOTE", "apply", "budget_notice", "loop_note", "pressure_note",
     "record_outcome", "repeat_note",
 ]

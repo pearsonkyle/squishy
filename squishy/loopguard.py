@@ -45,6 +45,13 @@ _TRANSIENT = re.compile(
     r"(?i)(try again|temporar|busy|lock(ed| is held)|rate.?limit|timed? ?out|"
     r"unavailable|\b503\b|\b429\b)"
 )
+
+
+def is_transient(text: str) -> bool:
+    """True when an error message says of itself that it will pass."""
+    return bool(_TRANSIENT.search(text[:2000]))
+
+
 _BRIEF_KEYS = ("command", "path", "pattern", "query", "symbol", "url")
 
 
@@ -57,7 +64,9 @@ def _cosmetic(value: object) -> object:
 def normalize_args(args: dict[str, object]) -> str:
     """Arguments with cosmetic differences (whitespace, ``./``) removed."""
     return json.dumps(
-        {k: _cosmetic(v) for k, v in sorted(args.items())}, sort_keys=True, default=str,
+        {k: _cosmetic(v) for k, v in sorted(args.items())},
+        sort_keys=True,
+        default=str,
     )
 
 
@@ -140,7 +149,10 @@ class LoopGuard:
     findings: dict[str, int] = field(default_factory=dict)
 
     def observe(
-        self, name: str, args: dict[str, object], result: str,
+        self,
+        name: str,
+        args: dict[str, object],
+        result: str,
     ) -> LoopFinding | None:
         exact = f"{name}:{_exact(args)}"
         step = _Step(
@@ -149,7 +161,7 @@ class LoopGuard:
             result=_result_hash(result),
             brief=brief_call(name, args),
             failed=bool(_ERRORISH.search(result[:2000])),
-            transient=bool(_TRANSIENT.search(result[:2000])),
+            transient=is_transient(result),
         )
         self.steps.append(step)
         if len(self.steps) > 64:
@@ -177,12 +189,7 @@ class LoopGuard:
     # ------------------------------------------------------------------
 
     def _detect(self) -> LoopFinding | None:
-        return (
-            self._exact_repeat()
-            or self._near_repeat()
-            or self._cycle()
-            or self._stagnation()
-        )
+        return self._exact_repeat() or self._near_repeat() or self._cycle() or self._stagnation()
 
     def _run_length(self, same) -> int:  # type: ignore[no-untyped-def]
         last = self.steps[-1]
@@ -199,7 +206,11 @@ class LoopGuard:
             return None
         last = self.steps[-1]
         return LoopFinding(
-            "exact_repeat", n, (last.brief,), last.failed, transient=last.transient,
+            "exact_repeat",
+            n,
+            (last.brief,),
+            last.failed,
+            transient=last.transient,
         )
 
     def _near_repeat(self) -> LoopFinding | None:
@@ -208,7 +219,11 @@ class LoopGuard:
             return None
         last = self.steps[-1]
         return LoopFinding(
-            "near_repeat", n, (last.brief,), last.failed, transient=last.transient,
+            "near_repeat",
+            n,
+            (last.brief,),
+            last.failed,
+            transient=last.transient,
         )
 
     def _cycle(self) -> LoopFinding | None:
@@ -225,21 +240,27 @@ class LoopGuard:
                 for i in range(span)
             ):
                 return LoopFinding(
-                    "cycle", self.cycle_rounds, tuple(s.brief for s in pattern),
-                    any(s.failed for s in pattern), period=p,
+                    "cycle",
+                    self.cycle_rounds,
+                    tuple(s.brief for s in pattern),
+                    any(s.failed for s in pattern),
+                    period=p,
                 )
         return None
 
     def _stagnation(self) -> LoopFinding | None:
         if self.stale_run < self.stagnation:
             return None
-        recent = self.steps[-self.stale_run:]
+        recent = self.steps[-self.stale_run :]
         briefs: list[str] = []
         for s in recent:
             if s.brief not in briefs:
                 briefs.append(s.brief)
         return LoopFinding(
-            "stagnation", self.stale_run, tuple(briefs[:4]), any(s.failed for s in recent),
+            "stagnation",
+            self.stale_run,
+            tuple(briefs[:4]),
+            any(s.failed for s in recent),
         )
 
 

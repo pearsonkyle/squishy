@@ -216,6 +216,10 @@ carries it and no tool has to remember to:
   after an edit is correct, and `shell.py` has its own output-hash counter.
   Found on qiskit-terra-5662: the same non-matching `edit_file` issued twice
   in consecutive turns, with nothing to say the second could not work.
+- `[retry]` -- a failure whose message says it is temporary (held lock,
+  rate limit, "try again"). Says a retry is the fix, from the first failure,
+  because the loop guard is silent until the third. gemma4-e4b gave up on
+  trap-flaky-check after two identical lock errors with nothing to say so.
 
 **A scratch write is not a source edit, through any path.** `write_file` knows
 this from its `scratch` flag; the shell needs `agent_state.writes_only_scratch`,

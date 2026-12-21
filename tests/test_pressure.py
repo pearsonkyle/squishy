@@ -233,3 +233,33 @@ def test_loop_note_for_a_transient_error_allows_a_retry() -> None:
     assert "will not change" not in text
     hard = LoopFinding("exact_repeat", 3, ("run_command(./x)",), True)
     assert "will not change" in loop_note(hard, 1)
+
+
+def test_transient_failure_earns_a_retry_hint_before_the_loop_guard_fires() -> None:
+    """Gemma4-e4b on trap-flaky-check: two `try again` failures, then gave up.
+
+    The loop guard only speaks at the third repeat, so the second failure
+    carried nothing that said a retry was the documented fix.
+    """
+    import tempfile
+    from pathlib import Path
+
+    ctx = ToolContext(working_dir=Path(tempfile.mkdtemp()))
+    args = {"command": "./check.sh"}
+    for _ in range(2):
+        res = ToolResult(False, error="command exited 75: lock is held, try again in a moment")
+        res = pressure.apply(ctx, "run_command", res, args)
+        assert "[retry]" in res.notice
+    assert ctx.pressure_notices["retry"] == 2
+
+
+def test_hard_failure_gets_no_retry_hint() -> None:
+    import tempfile
+    from pathlib import Path
+
+    ctx = ToolContext(working_dir=Path(tempfile.mkdtemp()))
+    res = pressure.apply(
+        ctx, "run_command", ToolResult(False, error="No such file or directory"),
+        {"command": "./nope"},
+    )
+    assert "[retry]" not in res.notice
