@@ -103,6 +103,10 @@ class Squishy:
     use_sandbox: bool = False
     sandbox_image: str = "python:3.11-slim"
     thinking: bool = False
+    top_p: float | None = None
+    top_k: int | None = None
+    min_p: float | None = None
+    extra_body: dict[str, Any] = field(default_factory=dict)
     max_consecutive_errors: int = 8
     max_history_messages: int = 10
     # 0 = auto-detect from the endpoint, falling back to assumed_context_window
@@ -150,6 +154,10 @@ class Squishy:
             request_timeout=self.request_timeout,
             max_retries=self.max_retries,
             thinking=self.thinking,
+            top_p=self.top_p,
+            top_k=self.top_k,
+            min_p=self.min_p,
+            extra_body=dict(self.extra_body),
         )
 
     async def __aenter__(self) -> Squishy:

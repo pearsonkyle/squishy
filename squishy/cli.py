@@ -9,8 +9,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import json
 import os
 import sys
+from typing import Any
 
 from dotenv import load_dotenv
 from prompt_toolkit import PromptSession
@@ -101,6 +103,13 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
              "(shell + file tools), graph (minimal + explore), shell (run_command only)",
     )
     model.add_argument("--temperature", type=float, default=None)
+    model.add_argument("--top-p", type=float, default=None, help="Nucleus sampling cutoff")
+    model.add_argument("--top-k", type=int, default=None, help="Top-k cutoff (llama.cpp, vLLM, Ollama)")
+    model.add_argument("--min-p", type=float, default=None, help="Min-p cutoff (llama.cpp, vLLM)")
+    model.add_argument(
+        "--extra-body", default=None, metavar="JSON",
+        help='Extra request fields, e.g. \'{"chat_template_kwargs": {"enable_thinking": false}}\'',
+    )
     model.add_argument("--max-tokens", type=int, default=None, help="Reply token cap per turn")
     model.add_argument(
         "--max-turns", type=int, default=None,
@@ -169,7 +178,31 @@ def _make_client(cfg: Config, args: argparse.Namespace) -> Client:
         request_timeout=args.request_timeout,
         max_retries=args.max_retries,
         thinking=cfg.thinking,
+        top_p=cfg.top_p,
+        top_k=cfg.top_k,
+        min_p=cfg.min_p,
+        extra_body=dict(cfg.extra_body),
     )
+
+
+def _apply_sampling(cfg: Config, args: argparse.Namespace) -> None:
+    """Copy --top-p/--top-k/--min-p/--extra-body onto cfg, or exit with why."""
+    from squishy.client import validate_sampling
+
+    extra: dict[str, Any] = {}
+    if args.extra_body:
+        try:
+            extra = json.loads(args.extra_body)
+        except json.JSONDecodeError as e:
+            sys.exit(f"squishy: --extra-body is not valid JSON: {e}")
+        if not isinstance(extra, dict):
+            sys.exit("squishy: --extra-body must be a JSON object, like '{\"top_k\": 40}'")
+    try:
+        validate_sampling(args.top_p, args.top_k, args.min_p, extra)
+    except ValueError as e:
+        sys.exit(f"squishy: {e}")
+    cfg.top_p, cfg.top_k, cfg.min_p = args.top_p, args.top_k, args.min_p
+    cfg.extra_body = extra
 
 
 def _build_config(args: argparse.Namespace) -> Config:
@@ -184,6 +217,7 @@ def _build_config(args: argparse.Namespace) -> Config:
         cfg.max_turns = args.max_turns
     if args.temperature is not None:
         cfg.temperature = args.temperature
+    _apply_sampling(cfg, args)
     # Not an `elif` of the temperature branch: `--temperature 0.7 --yolo` used
     # to silently drop the mode and start in edits.
     if args.yolo:
