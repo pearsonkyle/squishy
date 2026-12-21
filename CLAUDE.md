@@ -86,6 +86,12 @@ and nagging the user to edit something would be the harness inventing a goal.
 Bounded by `max_turns` and nothing else; a count cap was tried in the
 reference harness and spent its three nudges by turn 21 of 50.
 
+Tried and removed: a nudge for unattended runs that ended by announcing a
+step ("Next, I would retry...") without taking it. On Gemma 4 E4B at Pi's
+matched settings it fired in 13 of 48 attempts and turned none of the 11
+failures into a pass, while raising mean turns from 5.6 to 6.4. The model's
+announced step was usually one it could not carry out well anyway.
+
 The periodic no-edit-yet reminder used to be one more; it now rides on the
 tool result instead (see "Edit pressure lives in the tool result").
 
