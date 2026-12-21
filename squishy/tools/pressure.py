@@ -141,8 +141,9 @@ def loop_note(finding: LoopFinding, level: int) -> str:
 # identical failure on trap-flaky-check with nothing to say a retry was the
 # fix. Once the guard fires, its own transient branch takes over.
 RETRY_NOTE = (
-    "[retry] This error says it is temporary. Run the same command again "
-    "(a couple of tries) before giving up or working around it."
+    "[retry] This error says it is temporary. Run the same command again; "
+    "this kind of error often takes three or four tries to clear. Do not "
+    "give up or work around it yet."
 )
 
 
