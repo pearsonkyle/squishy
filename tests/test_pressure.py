@@ -221,3 +221,15 @@ async def test_run_command_is_exempt(tmp_path) -> None:
     for _ in range(3):
         res = await dispatch("run_command", {"command": "true"}, ctx)
     assert "[repeat]" not in res.to_message()
+
+
+def test_loop_note_for_a_transient_error_allows_a_retry() -> None:
+    from squishy.loopguard import LoopFinding
+    from squishy.tools.pressure import loop_note
+
+    transient = LoopFinding("exact_repeat", 3, ("run_command(./check.sh)",), True, transient=True)
+    text = loop_note(transient, 1)
+    assert "temporary" in text
+    assert "will not change" not in text
+    hard = LoopFinding("exact_repeat", 3, ("run_command(./x)",), True)
+    assert "will not change" in loop_note(hard, 1)

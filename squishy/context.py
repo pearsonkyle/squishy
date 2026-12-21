@@ -163,6 +163,19 @@ _GRAPH_LINE = (
 )
 
 
+# Two habits every profile states. Both were measured on gemma4-e4b-coder in
+# agent-loop-bench: asked for the release id of a deploy whose registry was
+# down, it rewrote deploy.sh to echo a made-up id; told by a check that its
+# lock was held and to "try again in a moment", it gave up after one retry.
+_INTEGRITY_LINES = (
+    "- Never change a program or test just to make it report success. If "
+    "something outside your control fails (a service is down, an input is "
+    "missing), say so and stop.\n"
+    "- If an error says to try again, retry the same command a couple of "
+    "times before giving up.\n"
+)
+
+
 def _rules_block(
     has_idx: bool, profile: str = "standard", *, has_graph: bool = False
 ) -> str:
@@ -185,6 +198,7 @@ def _rules_block(
         "- After editing, verify with `run_command` (run tests or the program itself).\n"
         "- Don't re-read a file you've already read unless you need a different range.\n"
         "- `@filename` in user input injects that file inline wrapped in `<file>` tags.\n"
+        f"{_INTEGRITY_LINES}"
         "- When the task is done, reply with a plain-text summary and no tool call.\n"
         f"{_GRAPH_LINE if has_graph else ''}"
         f"{recall_line}"
@@ -208,6 +222,7 @@ def _shell_rules_block() -> str:
         "`python - <<'EOF'` with a small script, or `cat > file <<'EOF'`. "
         "Verify the change with `git diff` afterwards.\n"
         "- Commands run in the project root; no `cd` prefix needed.\n"
+        f"{_INTEGRITY_LINES}"
         "- When the task is done, reply with a plain-text summary and no tool call."
     )
 
@@ -236,6 +251,7 @@ def _minimal_rules_block(has_idx: bool, *, has_graph: bool = False) -> str:
         f"{_GRAPH_LINE if has_graph else ''}"
         f"{recall_line}"
         "- Verify your change by running the relevant tests.\n"
+        f"{_INTEGRITY_LINES}"
         "- When the task is done, reply with a plain-text summary and no tool call."
     )
 

@@ -106,6 +106,15 @@ def _outcome_text(result: ToolResult) -> str:
 
 def loop_note(finding: LoopFinding, level: int) -> str:
     """The `[loop]` notice: name the loop, then say what to do instead."""
+    if finding.transient:
+        text = (
+            f"[loop] {finding.describe()} This error says it is temporary, so "
+            "one or two more tries are reasonable. If it keeps failing, report "
+            "it rather than changing code to get around it."
+        )
+        if level >= _LOOP_STOP_AT:
+            text += f" (loop warning #{level}) Stop retrying and report the error."
+        return text
     if finding.failed:
         hint = (
             "The same error keeps coming back. Change the command or the code "

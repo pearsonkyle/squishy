@@ -38,6 +38,13 @@ _ERRORISH = re.compile(
     r"(?i)\b(error|exception|traceback|not found|no such file|cannot|denied|"
     r"failed|invalid|refused|exit code [1-9])"
 )
+# Errors that say of themselves that they will pass: a held lock, a busy
+# resource, a rate limit. Repeating the call is the documented fix for these,
+# so the advice has to differ from "repeating will not change anything".
+_TRANSIENT = re.compile(
+    r"(?i)(try again|temporar|busy|lock(ed| is held)|rate.?limit|timed? ?out|"
+    r"unavailable|\b503\b|\b429\b)"
+)
 _BRIEF_KEYS = ("command", "path", "pattern", "query", "symbol", "url")
 
 
@@ -81,6 +88,7 @@ class _Step:
     result: int
     brief: str
     failed: bool
+    transient: bool = False
 
 
 @dataclass(frozen=True)
@@ -90,6 +98,8 @@ class LoopFinding:
     calls: tuple[str, ...]
     failed: bool
     period: int = 1
+    # Every result in the loop was an error that says it is temporary.
+    transient: bool = False
 
     def describe(self) -> str:
         """One sentence naming the loop, quoting the calls involved."""
@@ -139,6 +149,7 @@ class LoopGuard:
             result=_result_hash(result),
             brief=brief_call(name, args),
             failed=bool(_ERRORISH.search(result[:2000])),
+            transient=bool(_TRANSIENT.search(result[:2000])),
         )
         self.steps.append(step)
         if len(self.steps) > 64:
@@ -187,14 +198,18 @@ class LoopGuard:
         if n < self.repeat:
             return None
         last = self.steps[-1]
-        return LoopFinding("exact_repeat", n, (last.brief,), last.failed)
+        return LoopFinding(
+            "exact_repeat", n, (last.brief,), last.failed, transient=last.transient,
+        )
 
     def _near_repeat(self) -> LoopFinding | None:
         n = self._run_length(lambda s, t: s.near == t.near and s.result == t.result)
         if n < self.near_repeat:
             return None
         last = self.steps[-1]
-        return LoopFinding("near_repeat", n, (last.brief,), last.failed)
+        return LoopFinding(
+            "near_repeat", n, (last.brief,), last.failed, transient=last.transient,
+        )
 
     def _cycle(self) -> LoopFinding | None:
         for p in range(2, self.max_period + 1):

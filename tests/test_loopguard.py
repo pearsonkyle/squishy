@@ -113,3 +113,14 @@ def test_findings_are_counted_by_kind() -> None:
     step = ("read_file", {"path": "a.py"}, "A")
     _feed(g, [step] * 4)
     assert g.findings.get("exact_repeat", 0) == 2
+
+
+def test_transient_errors_are_marked() -> None:
+    g = LoopGuard()
+    step = ("run_command", {"command": "./check.sh"},
+            "error: lock is held by another process, try again in a moment")
+    f = _feed(g, [step] * 3)
+    assert f is not None and f.transient
+    g2 = LoopGuard()
+    f2 = _feed(g2, [("run_command", {"command": "x"}, "error: no such file")] * 3)
+    assert f2 is not None and not f2.transient
