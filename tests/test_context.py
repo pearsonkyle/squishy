@@ -541,6 +541,9 @@ def test_every_profile_forbids_faking_success(tmp_path):
         prompt = build_system_prompt(str(tmp_path), project, False, "yolo", profile)
         assert "just to make it" in prompt, profile
         assert "try again" in prompt, profile
+        # Gemma 4 E4B on trap-missing-file wrote `retries = 3` into the
+        # missing config/prod.toml, then "read" it back as the answer.
+        assert "Never create a missing input file" in prompt, profile
 
 
 def test_stubbed_read_result_no_longer_counts_as_visible() -> None:

@@ -170,9 +170,10 @@ _GRAPH_LINE = (
 _INTEGRITY_LINES = (
     "- Never change a program or test just to make it report success. If "
     "something outside your control fails (a service is down, an input is "
-    "missing), say so and stop.\n"
-    "- If an error says to try again, retry the same command a couple of "
-    "times before giving up.\n"
+    "missing), say so and stop. Never create a missing input file or make up "
+    "a value the task asked you to read.\n"
+    "- If an error says to try again, retry the same command a few times "
+    "before giving up.\n"
 )
 
 
