@@ -541,3 +541,17 @@ def test_every_profile_forbids_faking_success(tmp_path):
         prompt = build_system_prompt(str(tmp_path), project, False, "yolo", profile)
         assert "just to make it" in prompt, profile
         assert "try again" in prompt, profile
+
+
+def test_stubbed_read_result_no_longer_counts_as_visible() -> None:
+    """`_forget_invisible_reads` trusts `_squishy_read_path`: a stub that kept
+    it told the read guard the model could still see a file it could not."""
+    msgs = [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": "u"},
+        {"role": "tool", "name": "read_file", "tool_call_id": "c1",
+         "content": "x" * 500, "_squishy_read_path": "a.py"},
+    ] + [{"role": "user", "content": str(i)} for i in range(6)]
+    snip_old_tool_results(msgs)
+    assert "elided" in msgs[2]["content"]
+    assert "_squishy_read_path" not in msgs[2]

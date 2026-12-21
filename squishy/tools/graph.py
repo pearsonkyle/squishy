@@ -13,10 +13,13 @@ source code survives a JSON round trip badly.
 
 from __future__ import annotations
 
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
-from squishy.graph import graph_path, load_graph
+from squishy.graph import build_graph, graph_path, load_graph
+from squishy.graph.models import NodeKind
 from squishy.graph.query import explore as _explore
 from squishy.graph.query import impact_of as _impact_of
 from squishy.graph.query import repo_map as _repo_map
@@ -39,22 +42,55 @@ _NO_GRAPH = (
 )
 
 
-def graph_for(ctx: ToolContext) -> CodeGraph | None:
-    """Load the graph once per session, reloading when /init rewrites it.
+# One rebuild at a time: two tool calls dispatched together must not both
+# walk the repo and race to install their graph on the context.
+_graph_lock = threading.Lock()
 
-    Same contract as `recall`'s index cache: hold it for the session, but
-    invalidate on mtime so a mid-session rebuild is picked up rather than
-    serving a stale graph for the rest of the run.
+
+def _covered_file_changed(graph: CodeGraph, root: Path, since: float) -> bool:
+    """True when a file the graph describes was modified after ``since``.
+
+    One stat per covered file, about a millisecond for a few hundred. New
+    files are not noticed until /init; a changed one is, because that is the
+    file the agent just edited and is about to ask about.
     """
-    try:
-        mtime = graph_path(ctx.working_dir).stat().st_mtime
-    except OSError:
-        mtime = -1.0
-    if ctx._cached_graph is None or mtime != ctx._cached_graph_mtime:
-        ctx._cached_graph = load_graph(ctx.working_dir)
-        ctx._cached_graph_mtime = mtime
-    graph: CodeGraph | None = ctx._cached_graph
-    return graph
+    for node in graph.nodes_of_kind(NodeKind.FILE):
+        try:
+            if (root / node.path).stat().st_mtime > since:
+                return True
+        except OSError:
+            return True  # deleted or renamed: the graph is wrong about it
+    return False
+
+
+def graph_for(ctx: ToolContext) -> CodeGraph | None:
+    """Load the graph once per session, and keep it true to the files on disk.
+
+    Reloads when /init rewrites graph.json, and rebuilds in memory when a
+    covered file changed after the graph was built -- usually the agent's own
+    edit. Without that, `explore` showed pre-edit source at pre-edit line
+    numbers and `edit_file`'s symbol hint pointed at spans that had moved.
+    The rebuild is never written back: the user's graph.json is /init's.
+    """
+    with _graph_lock:
+        try:
+            mtime = graph_path(ctx.working_dir).stat().st_mtime
+        except OSError:
+            mtime = -1.0
+        if ctx._cached_graph is None or mtime != ctx._cached_graph_mtime:
+            ctx._cached_graph = load_graph(ctx.working_dir)
+            ctx._cached_graph_mtime = mtime
+            ctx._cached_graph_fresh_at = mtime
+        graph: CodeGraph | None = ctx._cached_graph
+        if graph is None:
+            return None
+        root = Path(ctx.working_dir)
+        if _covered_file_changed(graph, root, ctx._cached_graph_fresh_at):
+            stamp = time.time()
+            graph = build_graph(root)
+            ctx._cached_graph = graph
+            ctx._cached_graph_fresh_at = stamp
+        return graph
 
 
 def _clip(value: Any, limit: int) -> int:

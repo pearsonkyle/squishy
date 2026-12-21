@@ -30,6 +30,9 @@ class ToolContext:
     _cached_index_mtime: float = field(default=-1.0, repr=False)
     _cached_graph: Any = field(default=None, repr=False)
     _cached_graph_mtime: float = field(default=-1.0, repr=False)
+    # Wall-clock time the cached graph describes: a covered file modified
+    # after it means the graph is stale (`tools.graph.graph_for`).
+    _cached_graph_fresh_at: float = field(default=0.0, repr=False)
     files_read_count: dict[str, int] = field(default_factory=dict)
     # Repeat count per (abs_path, offset, limit) for reads served from cache.
     # Lets read_file escalate from "here it is again" to a hard refusal when a

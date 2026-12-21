@@ -129,3 +129,24 @@ def test_keeps_a_minimum_tail_even_when_one_message_is_huge() -> None:
     out = fold_history(msgs, high_tokens=8_000, low_tokens=4_000)
     assert out[-1]["role"] == "tool"
     assert out[-2].get("tool_calls")
+
+
+def test_under_the_high_mark_read_results_are_left_alone() -> None:
+    """gemma4-e4b on trap-twelve-files: four 120-byte handler files read in a
+    2k-token transcript, and the first two came back as "result elided to save
+    context". The model re-read them, drew `[repeat]`, and gave up.
+    Rewriting old messages below the mark also changes the prompt prefix every
+    turn, which is the cache reuse the fold exists to protect.
+    """
+    msgs: list[dict] = [
+        {"role": "system", "content": "you are an agent"},
+        {"role": "user", "content": "replace legacy_log in handlers/"},
+    ]
+    for i in range(6):
+        msgs.append(_call(i, "read_file", {"path": f"handlers/h{i:02d}.py"}))
+        body = {"path": f"handlers/h{i:02d}.py", "content": "legacy_log('x')\n" * 20}
+        msgs.append(_result(i, "read_file", body))
+    before = json.dumps(msgs)
+    out = fold_history(msgs, high_tokens=100_000, low_tokens=50_000)
+    assert json.dumps(out) == before
+    assert not any("elided" in str(m.get("content")) for m in out)
