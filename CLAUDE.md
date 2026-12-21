@@ -100,6 +100,12 @@ tool result instead (see "Edit pressure lives in the tool result").
    no LLM call. The hysteresis is the point: between folds the prompt prefix is
    byte-stable, so llama.cpp/vLLM reuse their prompt cache -- on a CPU that is
    seconds versus minutes per turn. `--context trim` keeps the old behaviour.
+   Below `fold_high` *nothing* is rewritten, not even old `read_file` results:
+   `snip_old_tool_results` used to run on every turn and stubbed reads four
+   messages back as "result elided to save context" in a 2k-token transcript.
+   Gemma 4 E4B re-read the files, drew `[repeat]`, and gave up on
+   trap-twelve-files. A stubbed read also drops `_squishy_read_path`, so the
+   read guard stops treating it as visible.
 2. **`trim_history`**: the old message-count window (`system + first_user + last N`),
    still used under `context_strategy="trim"`. It dropped the middle silently:
    at 32k it kept ten messages, so a small model forgot a command it ran five
@@ -160,6 +166,17 @@ schema only -- it adds no refusal path, and `tool_aliases.py` maps foreign tool
 vocabularies (bash, str_replace, file_path) onto the canonical names, so a model
 trained on another harness is never penalized.
 
+### Sampling
+
+`temperature`, `top_p`, `top_k`, `min_p` and `extra_body` (mirrored in
+`Config`, `api.Squishy` and the CLI). `top_k`/`min_p` travel in `extra_body`.
+`client.validate_sampling` refuses an `extra_body` that sets a field squishy
+controls (`temperature`, `max_tokens`, `messages`, ...): a forced temperature
+would silently disable the loop-escape boost. To compare with another harness
+on agent-loop-bench, match its published `sampling` block exactly -- the first
+Gemma comparison ran squishy at 0.3 with thinking on against Pi at 1.0 with
+thinking off, which made the two runs incomparable.
+
 ### Config duality: `api.py` vs `config.py`
 
 `Squishy` dataclass in `api.py` has its own defaults that must stay aligned with `Config` in `config.py`. `Squishy._make_config()` copies fields to `Config` -- if you change a default in one, update the other.
@@ -190,6 +207,11 @@ index answers *where does this live*; the graph answers *who calls this* and
   `impact_of` and `repo_map` are excluded on purpose -- a narrow profile
   exists to be narrow. `minimal` is deliberately *not* widened with `explore`,
   or the two profiles stop being comparable in the A/B this repo runs.
+- `graph_for` rebuilds the graph in memory (never on disk) when a covered
+  file's mtime is newer than the graph. Without it, after the agent's own
+  edit `explore` showed the old source at the old line numbers and
+  `edit_file`'s symbol hint pointed at spans that had moved. A full rebuild
+  is ~2 s for squishy's 149 files; new files wait for `/init`.
 - A miss returns the nearest names from the graph (`difflib`), not "try a
   shorter substring" -- advice the model cannot act on without another round
   trip, which on qiskit-terra-5662 produced the same failing query three times.
