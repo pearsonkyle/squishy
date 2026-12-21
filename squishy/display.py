@@ -412,21 +412,36 @@ class Display:
     def error(self, s: str) -> None:
         self.console.print(f"[red]✗ {rich_escape(s)}[/]")
 
-    def summary(self, turns: int, elapsed_s: float) -> None:
+    def summary(
+        self, turns: int, elapsed_s: float, *, ok: bool = True, note: str = "",
+    ) -> None:
         s = self.stats
-        cw = s.context_window
-        prompt_str = fmt_tokens(s.prompt_tokens, cw)
-        comp_str = fmt_tokens(s.completion_tokens)
         lines = [
-            f"turns: {turns}  |  elapsed: {elapsed_s:.1f}s  |  prompt: {prompt_str}  |  completion: {comp_str}",
+            f"turns: {turns}  |  elapsed: {elapsed_s:.1f}s  |  "
+            f"tokens: {fmt_tokens(s.prompt_tokens)} in / {fmt_tokens(s.completion_tokens)} out",
         ]
+        if s.context_tokens:
+            lines.append(f"context: {context_meter(s.context_tokens, s.context_window)}")
         if s.files_created:
             lines.append(f"created: {', '.join(sorted(s.files_created))}")
         if s.files_edited:
             lines.append(f"edited:  {', '.join(sorted(s.files_edited))}")
         if s.commands_run:
             lines.append(f"commands: {s.commands_run}")
-        self.console.print(Panel("\n".join(lines), title="✓ done", border_style="green"))
+        if note:
+            lines.append(note)
+        title, border = ("✓ done", "green") if ok else ("■ stopped", "yellow")
+        self.console.print(
+            Panel(rich_escape("\n".join(lines)), title=title, border_style=border)
+        )
+
+    def loop_notice(self, text: str) -> None:
+        """One dim line when the loop guard fires, so a change of course is explained."""
+        first = text.removeprefix("[loop] ").split(". ")[0]
+        if len(first) > 140:
+            first = first[:137] + "..."
+        self.stop_thinking()
+        self.console.print(f"  [yellow]↻ loop:[/] [dim]{rich_escape(first)} — sampling hotter[/]")
 
     def status(self, mode: str) -> None:
         """Display current configuration and tool availability."""

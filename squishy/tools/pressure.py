@@ -218,7 +218,8 @@ def apply(
     if finding is not None:
         # The loop notice names the same calls with more context; saying both
         # would spend tokens repeating ourselves at a model that is looping.
-        parts.append(loop_note(finding, ctx.loop_guard.streak))
+        ctx.last_loop_note = loop_note(finding, ctx.loop_guard.streak)
+        parts.append(ctx.last_loop_note)
         tags.append("loop")
     elif repeat:
         parts.append(repeat)

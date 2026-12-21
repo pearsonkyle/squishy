@@ -155,3 +155,17 @@ _____ test_something _____
     assert result["failed"] == 1
     assert len(result["failures"]) == 1
     assert result["failures"][0]["test"] == "test_something"
+
+
+def test_long_output_keeps_head_and_tail() -> None:
+    from squishy.tools.shell import _cap_output
+
+    lines = [f"line {i}" for i in range(2000)]
+    lines[0] = "error: the first compiler error"
+    lines[-1] = "FAILED 3 tests"
+    text, truncated = _cap_output("\n".join(lines).encode(), 3000)
+    assert truncated
+    assert "the first compiler error" in text
+    assert "FAILED 3 tests" in text
+    assert "truncated" in text
+    assert len(text) <= 3100

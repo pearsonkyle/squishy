@@ -140,3 +140,67 @@ async def test_fold_now_shrinks_history_and_leaves_a_ledger(tmp_path) -> None:
     before, after = agent.fold_now()
     assert after < before
     assert any(m.get(LEDGER_MARKER) for m in agent.messages)
+
+
+# --- streaming hold-back ------------------------------------------------------
+
+
+class _Screen(Display):
+    def __init__(self) -> None:
+        super().__init__()
+        self.shown: list[str] = []
+
+    def streaming_text_chunk(self, s: str) -> None:
+        self.shown.append(s)
+
+
+async def _stream(agent, chunks, completion):
+    agent._begin_stream()
+    for c in chunks:
+        await agent._on_text(c)
+    agent._end_stream(completion)
+    return "".join(agent.display.shown)
+
+
+async def test_tool_call_text_is_not_streamed_to_the_screen(tmp_path) -> None:
+    from conftest import FakeClient
+
+    from squishy.agent import Agent
+    from squishy.client import CompletionResult, ToolCall
+    from squishy.config import Config
+
+    agent = Agent(Config(working_dir=str(tmp_path), save_sessions=False),
+                  FakeClient(script=[]), _Screen())  # type: ignore[arg-type]
+    done = CompletionResult(tool_calls=[ToolCall(id="c", name="read_file", args={"path": "a"})])
+    shown = await _stream(agent, ["```", "json\n{\"name\": ", "\"read_file\"}"], done)
+    assert shown == ""
+
+
+async def test_prose_streams_immediately(tmp_path) -> None:
+    from conftest import FakeClient
+
+    from squishy.agent import Agent
+    from squishy.client import CompletionResult
+    from squishy.config import Config
+
+    agent = Agent(Config(working_dir=str(tmp_path), save_sessions=False),
+                  FakeClient(script=[]), _Screen())  # type: ignore[arg-type]
+    agent._begin_stream()
+    await agent._on_text("Fixed ")
+    assert agent.display.shown == ["Fixed "]
+    await agent._on_text("the bug.")
+    agent._end_stream(CompletionResult(text="Fixed the bug."))
+    assert "".join(agent.display.shown) == "Fixed the bug."
+
+
+async def test_held_text_that_was_prose_is_shown_at_the_end(tmp_path) -> None:
+    from conftest import FakeClient
+
+    from squishy.agent import Agent
+    from squishy.client import CompletionResult
+    from squishy.config import Config
+
+    agent = Agent(Config(working_dir=str(tmp_path), save_sessions=False),
+                  FakeClient(script=[]), _Screen())  # type: ignore[arg-type]
+    shown = await _stream(agent, ["{not a call}"], CompletionResult(text="{not a call}"))
+    assert shown == "{not a call}"

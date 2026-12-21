@@ -67,3 +67,21 @@ def test_path_taking_tools_agree_on_the_parameter_name():
     for name in ("read_file", "write_file", "edit_file", "list_directory"):
         props = (_TOOLS[name].parameters or {}).get("properties") or {}
         assert "path" in props, f"{name} should take `path`, not a synonym"
+
+
+def test_no_schema_shows_a_concrete_example_file_path():
+    """Small models copy schema examples literally.
+
+    With ``e.g. 'src/app.py'`` in ``read_file``'s schema, Qwen2.5-Coder 1.5B
+    asked to fix ``calc.py`` edited ``src/app.py`` -- twice -- and then
+    created it. A pattern such as ``'*.py'`` is fine; a path is not.
+    """
+    import json
+    import re
+
+    from squishy.tools import openai_schemas
+
+    path_example = re.compile(r"e\.g\.[^'\"]*['\"][\w./-]*\w/[\w./-]*\.\w+['\"]|e\.g\.\s*['\"]\w+\.\w{1,4}['\"]")
+    for mode in ("edits", "yolo", "bench"):
+        blob = json.dumps(openai_schemas(mode))
+        assert not path_example.search(blob), path_example.search(blob)

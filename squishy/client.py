@@ -320,7 +320,7 @@ class Client:
         )
         kwargs: dict[str, Any] = dict(
             model=self.model,
-            messages=messages,
+            messages=wire_messages(messages),
             tools=tools or None,
             tool_choice="auto" if tools else None,
             temperature=self.temperature if temperature is None else temperature,
@@ -364,6 +364,7 @@ class Client:
                 log.debug("parsed %d XML tool call(s) from text", len(calls))
         if not calls and text:
             calls, text = _json_calls_from_text(text, tools)
+        text = strip_echoed_tool_responses(text)
         return CompletionResult(
             text=text,
             tool_calls=calls,
@@ -479,6 +480,7 @@ class Client:
                 log.debug("parsed %d XML tool call(s) from stream", len(calls))
         if not calls and text:
             calls, text = _json_calls_from_text(text, tools)
+        text = strip_echoed_tool_responses(text)
         return CompletionResult(
             text=text,
             tool_calls=calls,
@@ -488,6 +490,22 @@ class Client:
         )
  
  
+def wire_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The messages as the endpoint should see them: private keys removed.
+
+    The loop stamps bookkeeping on message dicts (``_squishy_anchor``,
+    ``_squishy_read_path``, the step ledger's entry list). They are squishy's,
+    not the protocol's; a strict endpoint may reject unknown fields, and a
+    chat template that iterates a message's keys would render them.
+    """
+    out = []
+    for m in messages:
+        if any(k.startswith("_squishy") for k in m):
+            m = {k: v for k, v in m.items() if not k.startswith("_squishy")}
+        out.append(m)
+    return out
+
+
 # Where local servers listen by default: LM Studio, llama.cpp, Ollama, vLLM.
 LOCAL_ENDPOINTS = (
     "http://127.0.0.1:1234/v1",
@@ -624,6 +642,23 @@ def _strip_json_tool_calls(text: str, known: frozenset[str]) -> str:
     out.append(text[last:])
     rest = "".join(out).replace("<tool_call>", "").replace("</tool_call>", "")
     return _FENCE_RE.sub("", rest).strip()
+
+
+_ECHO_RE = re.compile(r"<tool_response>.*?(?:</tool_response>|$)", re.DOTALL)
+
+
+def strip_echoed_tool_responses(text: str) -> str:
+    """Drop ``<tool_response>`` blocks a model wrote into its own reply.
+
+    The chat template wraps tool results in ``<tool_response>`` tags, and a
+    small model imitates what it sees: Qwen2.5-Coder 1.5B answered a failing
+    test run with ``<tool_response>\n\n</tool_response>``. Taken at face
+    value that is a final prose answer and the run ends; stripped, it is
+    the empty reply it really is, and the empty-response retry handles it.
+    """
+    if "<tool_response>" not in text:
+        return text
+    return _FENCE_RE.sub("", _ECHO_RE.sub("", text)).strip()
 
 
 def _json_calls_from_text(

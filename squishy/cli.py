@@ -19,7 +19,7 @@ from prompt_toolkit.key_binding import KeyBindings
 
 from squishy.agent import Agent
 from squishy.async_input import ModeCycler
-from squishy.client import Client, probe_endpoints
+from squishy.client import LOCAL_ENDPOINTS, Client, probe_endpoints
 from squishy.config import Config
 from squishy.context import context_breakdown
 from squishy.display import MODE_COLORS, Display, Stats, context_meter, fmt_tokens
@@ -239,7 +239,15 @@ async def _amain() -> None:
             # Nothing at the default address: look where local servers usually
             # listen, so `squishy` with no flags finds llama.cpp or Ollama too.
             found = await probe_endpoints()
-            if found and found != cfg.base_url:
+            if found is None:
+                tried = ", ".join(u.removesuffix("/v1") for u in LOCAL_ENDPOINTS)
+                display.error(
+                    f"No model server found (tried {cfg.base_url} and {tried}).\n"
+                    "  Start one, e.g. `llama-server -m model.gguf -c 16384 --jinja`,\n"
+                    "  or point squishy at it: `squishy --base-url http://host:port/v1`."
+                )
+                raise SystemExit(1)
+            if found != cfg.base_url:
                 display.info(f"no server at {cfg.base_url}; using {found}")
                 cfg.base_url = found
                 await client.aclose()

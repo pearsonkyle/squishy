@@ -99,6 +99,9 @@ class Agent:
     # discarding the in-progress transcript and turn_log.
     _active_st: LoopState | None = field(init=False, default=None)
     _active_turn: int = field(init=False, default=0)
+    # Streaming hold-back state (see `_on_text`).
+    _stream_hold: bool | None = field(init=False, default=None)
+    _stream_buf: str = field(init=False, default="")
 
     def __post_init__(self) -> None:
         self.tool_ctx = ToolContext(
@@ -237,11 +240,13 @@ class Agent:
     # Result building and session persistence
     # ------------------------------------------------------------------
 
-    def _sync_display_stats(self, st: LoopState, turn: int) -> None:
+    def _sync_display_stats(
+        self, st: LoopState, turn: int, *, ok: bool = True, note: str = "",
+    ) -> None:
         if self.display:
             self.display.stats.prompt_tokens = st.total_prompt_tokens
             self.display.stats.completion_tokens = st.completion_tokens
-            self.display.summary(turn, time.monotonic() - st.start)
+            self.display.summary(turn, time.monotonic() - st.start, ok=ok, note=note)
 
     def _build_partial_result(self, *, error: str) -> TaskResult | None:
         """Build a TaskResult from in-progress LoopState (for timeout/cancel
@@ -690,10 +695,12 @@ class Agent:
                 heat = self._loop_temperature(st)
                 if heat is not None:
                     extra["temperature"] = heat
+                self._begin_stream()
                 completion = await self.client.complete(
                     self.messages, schemas, stream=True, on_text=self._on_text,
                     on_retry=self._on_client_retry, **extra,
                 )
+                self._end_stream(completion)
             except LLMError as e:
                 if self.display:
                     self.display.flush_streaming_text()
@@ -843,6 +850,8 @@ class Agent:
                 track_tool_outcome(self, st, tc, outcome, turn=turn)
                 if "loop" in pressure_tags:
                     st.loop_heat = self.config.loop_heat_turns
+                    if self.display is not None:
+                        self.display.loop_notice(self.tool_ctx.last_loop_note)
 
                 if st.consecutive_errors >= self.config.max_consecutive_errors:
                     msg = f"{self.config.max_consecutive_errors} consecutive tool failures — stopping."
@@ -859,6 +868,10 @@ class Agent:
                        "warnings without a new step")
                 if self.display:
                     self.display.warn(msg)
+                    self._sync_display_stats(
+                        st, turn, ok=False,
+                        note="the model kept repeating itself; rephrase the task or give it a hint",
+                    )
                 return self._build_result(
                     st, success=bool(st.files_edited),
                     error="" if st.files_edited else msg,
@@ -894,7 +907,10 @@ class Agent:
         msg = f"max turns ({self.config.max_turns}) reached"
         if self.display:
             self.display.warn(msg)
-            self._sync_display_stats(st, self.config.max_turns)
+            self._sync_display_stats(
+                st, self.config.max_turns, ok=False,
+                note="raise the cap with --max-turns, or say \"continue\" to resume",
+            )
         return self._build_result(st, success=False, error=msg, turn=self.config.max_turns)
 
     def fold_now(self) -> tuple[int, int]:
@@ -940,9 +956,44 @@ class Agent:
         except Exception:  # noqa: BLE001
             log.debug("on_event sink raised", exc_info=True)
 
+    # A reply that opens like a tool call written as text is held back from
+    # the screen: the client parses it into a real call, and streaming the raw
+    # JSON first is noise the user then sees executed a second time.
+    _HOLD_PREFIXES = ("{", "```json", "```tool", "<tool_call>", "<tool_response>")
+
     async def _on_text(self, chunk: str) -> None:
-        if self.display:
-            self.display.streaming_text_chunk(chunk)
+        if not self.display:
+            return
+        if self._stream_hold is None:
+            self._stream_buf += chunk
+            head = self._stream_buf.lstrip()
+            if not head:
+                return
+            if any(head.startswith(p) for p in self._HOLD_PREFIXES):
+                self._stream_hold = True
+                return
+            if any(p.startswith(head) for p in self._HOLD_PREFIXES):
+                return  # e.g. "``" or "<tool": not enough text to decide yet
+            self._stream_hold = False
+            chunk, self._stream_buf = self._stream_buf, ""
+        if self._stream_hold:
+            self._stream_buf += chunk
+            return
+        self.display.streaming_text_chunk(chunk)
+
+    def _begin_stream(self) -> None:
+        self._stream_hold = None
+        self._stream_buf = ""
+
+    def _end_stream(self, completion: CompletionResult) -> None:
+        """Show held-back text that turned out to be prose after all."""
+        held, self._stream_buf = self._stream_buf, ""
+        hold, self._stream_hold = self._stream_hold, None
+        if not self.display or not held:
+            return
+        if hold and completion.tool_calls:
+            return
+        self.display.streaming_text_chunk(completion.text if hold else held)
 
     def _on_client_retry(
         self, attempt: int, max_attempts: int, exc: BaseException,
@@ -957,6 +1008,7 @@ class Agent:
            doesn't look like a hung process. Bench mode skips the
            print since there's no human watching.
         """
+        self._begin_stream()
         if self.display is None:
             return
         self.display.reset_streaming()

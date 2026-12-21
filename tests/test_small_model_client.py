@@ -8,7 +8,12 @@ into repeating the same span until the token cap.
 
 from __future__ import annotations
 
-from squishy.client import _parse_json_tool_calls, _strip_json_tool_calls
+from squishy.client import (
+    _parse_json_tool_calls,
+    _strip_json_tool_calls,
+    strip_echoed_tool_responses,
+    wire_messages,
+)
 from squishy.degenerate import RepetitionWatch
 
 KNOWN = frozenset({"read_file", "run_command", "write_file"})
@@ -98,3 +103,27 @@ def test_short_periodic_runs_need_a_long_span() -> None:
 def test_single_char_flood_trips() -> None:
     w = RepetitionWatch()
     assert _feed(w, "ok " + "!" * 3000)
+
+
+def test_private_keys_never_reach_the_endpoint() -> None:
+    msgs = [
+        {"role": "assistant", "content": "ledger", "_squishy_ledger": ["a"]},
+        {"role": "tool", "tool_call_id": "c", "content": "x", "_squishy_anchor": True},
+        {"role": "user", "content": "plain"},
+    ]
+    out = wire_messages(msgs)
+    assert all(not k.startswith("_squishy") for m in out for k in m)
+    assert msgs[0]["_squishy_ledger"] == ["a"]  # the loop's own copy is untouched
+    assert out[2] is msgs[2]
+
+
+def test_echoed_tool_response_is_an_empty_reply() -> None:
+    assert strip_echoed_tool_responses("<tool_response>\n\n</tool_response>\n") == ""
+    echoed = '<tool_response>\n{"error": "command exited 75"}\n</tool_response>'
+    assert strip_echoed_tool_responses(echoed) == ""
+
+
+def test_prose_around_an_echo_survives() -> None:
+    text = "The check failed.\n<tool_response>{}</tool_response>"
+    assert strip_echoed_tool_responses(text) == "The check failed."
+    assert strip_echoed_tool_responses("plain answer") == "plain answer"

@@ -77,6 +77,8 @@ class ToolContext:
     # `loop_guard.streak` to raise the sampling temperature and, when a model
     # never leaves the loop, to stop the run instead of burning the budget.
     loop_guard: LoopGuard = field(default_factory=LoopGuard)
+    # Text of the most recent `[loop]` notice, so the display can echo it.
+    last_loop_note: str = ""
  
  
 @dataclass

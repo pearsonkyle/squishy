@@ -1320,7 +1320,7 @@ read_file = Tool(
         "properties": {
             "path": {
                 "type": "string",
-                "description": "Path relative to the working directory, e.g. 'src/app.py'.",
+                "description": "Path relative to the working directory.",
             },
             "offset": {
                 "type": "integer", "default": 0,
