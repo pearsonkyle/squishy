@@ -76,7 +76,7 @@ regression. Loop-breaking now lives in the tools -- `read_file`'s span cache and
 `run_command`'s output-hash echo counter both answer inline.
 
 Five things still inject, and each one is a case a tool result cannot
-reach: the empty-response retry, the degenerate-reply cut-off notice, the
+reach. Four of them: the empty-response retry, the degenerate-reply cut-off notice, the
 post-compaction "your history was rewritten" notice, and the bench-mode
 refusal to end a run with an unchanged
 tree. The last one qualifies precisely because there is no tool call to attach
