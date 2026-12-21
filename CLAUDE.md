@@ -75,7 +75,7 @@ scolding it for making one. `tests/test_transcript_integrity.py` guards the
 regression. Loop-breaking now lives in the tools -- `read_file`'s span cache and
 `run_command`'s output-hash echo counter both answer inline.
 
-Five things still inject, and each one is a case a tool result cannot
+Only four things still inject, and each one is a case a tool result cannot
 reach: the empty-response retry, the degenerate-reply cut-off notice, the
 post-compaction "your history was rewritten" notice, and the bench-mode
 refusal to end a run with an unchanged
@@ -85,16 +85,6 @@ it to -- *not* calling a tool is the thing being answered. It is bench-only:
 and nagging the user to edit something would be the harness inventing a goal.
 Bounded by `max_turns` and nothing else; a count cap was tried in the
 reference harness and spent its three nudges by turn 21 of 50.
-
-A fifth, unattended modes only (`yolo` and `bench`): a closing reply that
-announces a step and stops (`agent_state.announced_step`: "Next, I would
-retry...", "Let me run...", "I'll check..."). Gemma 4 E4B ended runs on steps
-it named and never took, and in those modes nobody is there to say "go on".
-The nudge quotes the sentence back. A reply that says it is stopping on
-purpose ("I will stop here") is a final answer. Capped at
-`max_step_continues` (3): unlike the bench check, the trigger is the model's
-own wording, and a model that keeps announcing without acting will not start.
-OpenHands answers headless runs the same way.
 
 The periodic no-edit-yet reminder used to be one more; it now rides on the
 tool result instead (see "Edit pressure lives in the tool result").
