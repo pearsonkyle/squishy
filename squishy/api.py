@@ -131,6 +131,9 @@ class Squishy:
     loop_temperature_boost: float = 0.4
     loop_heat_turns: int = 2
     loop_abort_streak: int = 6
+    # Unattended runs (yolo, bench) that end by announcing a step they did
+    # not take are told to take it, at most this many times.
+    max_step_continues: int = 3
     # Session persistence (latent — same gap).
     session_dir: str = ""  # empty = let Config default to ~/.squishy/sessions
     save_sessions: bool = True

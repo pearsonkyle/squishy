@@ -55,6 +55,8 @@ class LoopState:
     shell_writes: int = 0
     # Times the loop refused to accept "stopped without editing" as an ending.
     empty_patch_continues: int = 0
+    # Times an unattended run was told to take a step it announced and skipped.
+    step_continues: int = 0
     recent_edit_fail_files: set[str] = field(default_factory=set)
     last_edit_turn: int = 0
     # FAIL_TO_PASS identifiers, when a bench harness supplies them. Surfaced to
@@ -396,3 +398,47 @@ def looks_like_file_write(command: str) -> bool:
     if not _WRITE_CMD_RE.search(command):
         return False
     return not writes_only_scratch(command)
+
+
+# A closing reply that names an action and stops before taking it. Gemma 4 E4B
+# ended unattended runs on "Next, I would retry the command a few more times"
+# and "Next I would debug the test script" -- steps it chose and never took.
+_STEP_VERBS = (
+    r"(?:run|re-?run|read|retry|try|check|fix|update|write|look|inspect|open|"
+    r"apply|search|debug|trace|verify|edit|test|examine|find|grep|list|call|"
+    r"create|replace|modify|change|compare|confirm)"
+)
+_ANNOUNCED = re.compile(
+    r"\bnext,?\s+i\s*(?:would|will|'ll|need to|should|plan to|can)\b"
+    rf"|\bi\s*(?:will|'ll)\s+(?:now\s+|then\s+|first\s+)?{_STEP_VERBS}\b"
+    rf"|\blet me\s+{_STEP_VERBS}\b"
+    rf"|\bi\s+(?:still\s+)?need to\s+{_STEP_VERBS}\b",
+    re.IGNORECASE,
+)
+_DELIBERATE_STOP = re.compile(r"\b(?:i will|i'll|i am going to)\s+stop\b|\bstop(?:ping)? here\b", re.I)
+
+
+def announced_step(text: str) -> str:
+    """The sentence in which a reply announces a step it did not take, or "".
+
+    Only the end of the reply counts: a final answer may well recount what
+    the model "will" do earlier on. A reply that says it is stopping on
+    purpose is a final answer, whatever else it mentions.
+    """
+    tail = (text or "")[-600:]
+    if not tail.strip() or _DELIBERATE_STOP.search(tail):
+        return ""
+    matches = list(_ANNOUNCED.finditer(tail))
+    if not matches:
+        return ""
+    match = matches[-1]
+    # A sentence ends at punctuation followed by space, not at "a.txt".
+    starts = [m.end() for m in _SENTENCE_END.finditer(tail, 0, match.start())]
+    start = starts[-1] if starts else 0
+    end_m = _SENTENCE_END.search(tail, match.end())
+    end = end_m.start() + 1 if end_m else len(tail)
+    return tail[start:end].strip()[:200]
+
+
+_SENTENCE_END = re.compile(r"[.!?](?=\s|$)\s*|\n")
+

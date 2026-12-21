@@ -32,6 +32,7 @@ from squishy.agent_safety import inject_nudge
 from squishy.agent_state import (
     LoopState,
     TaskResult,
+    announced_step,
     assistant_msg,
     brief,
     call_key,
@@ -75,6 +76,16 @@ EMPTY_PATCH_NUDGE = (
     "best explanation you have. A partial fix scores more than none."
 )
 
+
+
+def step_nudge(step: str) -> str:
+    """Quote the model's own announced step back to it."""
+    return (
+        f'[system] You ended with "{step}" but did not do it, and no one will '
+        "reply in this run. If that step is worth taking, take it now with a "
+        "tool call. If you are finished or blocked, give your final answer "
+        "and do not describe further steps."
+    )
 
 @dataclass
 class Agent:
@@ -525,6 +536,28 @@ class Agent:
             self.messages.append({"role": "user", "content": EMPTY_PATCH_NUDGE})
             if self.display is not None:
                 self.display.nudge(EMPTY_PATCH_NUDGE)
+            return "continue"
+
+        # The model named a next step and stopped. In edits mode a person can
+        # say "go on"; unattended, nobody will, and the run ends on an action
+        # the model itself chose. No tool call exists to carry this, so it is
+        # an injected turn, like the bench check above. OpenHands does the
+        # same for headless runs. Bounded, because a model that keeps
+        # announcing and never acting is not going to start.
+        step = announced_step(completion.text) if self._is_constrained() else ""
+        if (
+            step
+            and st.step_continues < self.config.max_step_continues
+            and turn < self.config.max_turns
+        ):
+            st.step_continues += 1
+            self.messages.append(prose_msg(completion.text, completion.reasoning))
+            if self.display:
+                self.display.flush_streaming_text()
+            nudge = step_nudge(step)
+            self.messages.append({"role": "user", "content": nudge})
+            if self.display is not None:
+                self.display.nudge(nudge)
             return "continue"
 
         st.prose_completions += 1
