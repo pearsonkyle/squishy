@@ -1247,7 +1247,10 @@ async def _rg_search(
     # regex is expected. Searching those literally is what they meant; failing
     # is never useful.
     literal = force_literal or not _is_regex(pattern)
-    cmd = [rg, "-n", "--no-heading", "-S"]
+    # --with-filename: given a single file, rg otherwise prints `line:text`,
+    # and the parser below took a timestamp like `2026-11-05T01` for the line
+    # number (trap-big-log).
+    cmd = [rg, "-n", "--no-heading", "--with-filename", "-S"]
     if literal:
         cmd.append("-F")
     cmd += [pattern, abs_path]
@@ -1313,7 +1316,14 @@ def _python_search(pattern: str, abs_path: str, glob: Any, *, cap: int = SEARCH_
             literal = True
             rx = re.compile(re.escape(pattern))
     matches: list[dict[str, Any]] = []
-    for root, dirs, files in os.walk(abs_path):
+    # os.walk over a file yields nothing, which reported a single-file search
+    # as zero matches. Search the file itself.
+    if os.path.isfile(abs_path):
+        walk: Any = [(os.path.dirname(abs_path), [], [os.path.basename(abs_path)])]
+        glob = None
+    else:
+        walk = os.walk(abs_path)
+    for root, dirs, files in walk:
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
         for name in files:
             if isinstance(glob, str) and not fnmatch.fnmatch(name, glob):
