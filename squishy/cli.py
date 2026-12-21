@@ -61,55 +61,81 @@ def _slash_extra_args(line: str) -> tuple[str, str]:
     return (head, rest.strip())
  
  
+_EPILOG = """\
+examples:
+  squishy                                  interactive; finds a local server on its own
+  squishy --small                          tuned for 1-8B models
+  squishy -m "fix the failing test"        one-shot, then exit
+  echo "explain app.py" | squishy          pipe mode
+  squishy --base-url http://host:8080/v1   a specific server
+
+in the REPL: /help, /context, /compact, @file to attach, !cmd to run a command
+"""
+
+
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     default_turns = Config().max_turns
-    p = argparse.ArgumentParser(prog="squishy", description="Minimal local-LLM coding agent.")
-    p.add_argument("--base-url", help="OpenAI-compatible endpoint (env SQUISHY_BASE_URL)")
-    p.add_argument("--model", help="Model id (env SQUISHY_MODEL)")
-    p.add_argument("--api-key", help="API key (env SQUISHY_API_KEY)")
-    p.add_argument(
-        "--max-turns",
-        type=int,
-        default=None,
-        help=f"Turn cap (uses config default: {default_turns})",
+    p = argparse.ArgumentParser(
+        prog="squishy", description="Minimal local-LLM coding agent.",
+        epilog=_EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    p.add_argument("--temperature", type=float, default=None)
-    p.add_argument("--max-tokens", type=int, default=None, help="Reply token cap per turn")
-    p.add_argument(
-        "--context", dest="context_strategy", choices=("fold", "trim"), default=None,
-        help="History strategy: fold (default; old steps become a one-line "
-             "ledger) or trim (keep the last N messages)",
-    )
-    p.add_argument(
+    conn = p.add_argument_group("server")
+    conn.add_argument("--base-url", help="OpenAI-compatible endpoint (env SQUISHY_BASE_URL; "
+                      "default: probe the usual local ports)")
+    conn.add_argument("--model", help="Model id (env SQUISHY_MODEL; default: what the server serves)")
+    conn.add_argument("--api-key", help="API key (env SQUISHY_API_KEY)")
+    conn.add_argument("--request-timeout", type=float, default=120.0,
+                      help="Per-request timeout in seconds (default 120)")
+    conn.add_argument("--max-retries", type=int, default=4,
+                      help="Retries on transient errors (default 4)")
+
+    model = p.add_argument_group("model and context")
+    model.add_argument(
         "--small", action="store_true",
         help="Preset for small local models: minimal tool set and a 2048-token "
              "reply cap (explicit --tools / --max-tokens still win)",
     )
-    p.add_argument("--timeout", type=float, default=None, help="Task timeout in seconds")
-    p.add_argument("--request-timeout", type=float, default=120.0)
-    p.add_argument("--max-retries", type=int, default=4)
-    p.add_argument("--edits", action="store_true", help="Start in edits mode")
-    p.add_argument("--yolo", action="store_true", help="Start in yolo mode (no prompts)")
-    p.add_argument(
+    model.add_argument(
         "--tools", dest="tool_profile", choices=sorted(TOOL_PROFILES), default=None,
-        help="Tool profile: standard (all tools the mode allows) or minimal "
-             "(shell + file primitives only)",
+        help="Tool profile: standard (all tools the mode allows), minimal "
+             "(shell + file tools), graph (minimal + explore), shell (run_command only)",
     )
-    p.add_argument("--no-sandbox", action="store_true", help="Disable Docker sandbox for run_command")
-    p.add_argument("--sandbox", action="store_true", help="Enable Docker sandbox for run_command")
-    p.add_argument("--thinking", action="store_true", help="Allow <think> blocks")
-    p.add_argument(
+    model.add_argument("--temperature", type=float, default=None)
+    model.add_argument("--max-tokens", type=int, default=None, help="Reply token cap per turn")
+    model.add_argument(
+        "--max-turns", type=int, default=None,
+        help=f"Turn cap per request (default {default_turns})",
+    )
+    model.add_argument(
+        "--context", dest="context_strategy", choices=("fold", "trim"), default=None,
+        help="History strategy: fold (default; old steps become a one-line "
+             "ledger) or trim (keep the last N messages)",
+    )
+    model.add_argument(
         "--context-window", type=int, default=None,
-        help="Context window in tokens (default: auto-detect, else assume 32768). "
-             "Set this when your endpoint doesn't advertise context_length.",
+        help="Context window in tokens (default: ask the server, e.g. llama.cpp "
+             "/props, else assume 32768)",
     )
-    p.add_argument("--message", "-m", help="Non-interactive: send one message, print result, exit")
-    p.add_argument("--init", action="store_true", help="Build .squishy/index.json before the REPL")
-    p.add_argument("--no-summaries", action="store_true", help="When indexing, skip LLM summaries")
-    p.add_argument("--index-concurrency", type=int, default=None, help="Parallel summary calls (default 4)")
-    p.add_argument("--resume", metavar="UUID", help="Resume a previous session by UUID")
-    p.add_argument("--session-dir", help="Session storage directory (env SQUISHY_SESSION_DIR)")
-    p.add_argument("--no-sessions", action="store_true", help="Disable session persistence")
+    model.add_argument("--thinking", action="store_true", help="Enable reasoning mode (Qwen3-style)")
+
+    run = p.add_argument_group("running")
+    run.add_argument("--message", "-m", help="Non-interactive: send one message, print result, exit")
+    run.add_argument("--edits", action="store_true", help="Start in edits mode (default; asks before shell)")
+    run.add_argument("--yolo", action="store_true", help="Start in yolo mode (no prompts)")
+    run.add_argument("--timeout", type=float, default=None, help="Task timeout in seconds")
+    run.add_argument("--sandbox", action="store_true", help="Run shell commands in Docker")
+    run.add_argument("--no-sandbox", action="store_true", help="Run shell commands directly (default)")
+
+    idx = p.add_argument_group("repo index")
+    idx.add_argument("--init", action="store_true", help="Build .squishy/index.json + graph.json first")
+    idx.add_argument("--no-summaries", action="store_true", help="When indexing, skip LLM summaries")
+    idx.add_argument("--index-concurrency", type=int, default=None,
+                     help="Parallel summary calls (default 4)")
+
+    sess = p.add_argument_group("sessions")
+    sess.add_argument("--resume", metavar="UUID", help="Resume a previous session by UUID")
+    sess.add_argument("--session-dir", help="Session storage directory (env SQUISHY_SESSION_DIR)")
+    sess.add_argument("--no-sessions", action="store_true", help="Disable session persistence")
     return p.parse_args(argv)
  
  
