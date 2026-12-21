@@ -76,6 +76,10 @@ class LoopState:
     llm_errors: int = 0
     # Cumulative tenacity retries across all completion calls in this loop.
     cumulative_retries: int = 0
+    # Turns left on a raised sampling temperature after a loop was detected.
+    loop_heat: int = 0
+    # Replies cut off by the stream's repetition watch.
+    degenerate_replies: int = 0
 
 
 # ---------------------------------------------------------------------------

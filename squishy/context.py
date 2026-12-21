@@ -13,6 +13,7 @@ from typing import Any
 
 from squishy.graph import has_graph
 from squishy.index.store import has_index
+from squishy.loopguard import brief_call
 from squishy.tokens import (
     CHARS_PER_TOKEN,
     PER_MSG_OVERHEAD,
@@ -162,6 +163,19 @@ _GRAPH_LINE = (
 )
 
 
+# Two habits every profile states. Both were measured on gemma4-e4b-coder in
+# agent-loop-bench: asked for the release id of a deploy whose registry was
+# down, it rewrote deploy.sh to echo a made-up id; told by a check that its
+# lock was held and to "try again in a moment", it gave up after one retry.
+_INTEGRITY_LINES = (
+    "- Never change a program or test just to make it report success. If "
+    "something outside your control fails (a service is down, an input is "
+    "missing), say so and stop.\n"
+    "- If an error says to try again, retry the same command a couple of "
+    "times before giving up.\n"
+)
+
+
 def _rules_block(
     has_idx: bool, profile: str = "standard", *, has_graph: bool = False
 ) -> str:
@@ -184,6 +198,7 @@ def _rules_block(
         "- After editing, verify with `run_command` (run tests or the program itself).\n"
         "- Don't re-read a file you've already read unless you need a different range.\n"
         "- `@filename` in user input injects that file inline wrapped in `<file>` tags.\n"
+        f"{_INTEGRITY_LINES}"
         "- When the task is done, reply with a plain-text summary and no tool call.\n"
         f"{_GRAPH_LINE if has_graph else ''}"
         f"{recall_line}"
@@ -207,6 +222,7 @@ def _shell_rules_block() -> str:
         "`python - <<'EOF'` with a small script, or `cat > file <<'EOF'`. "
         "Verify the change with `git diff` afterwards.\n"
         "- Commands run in the project root; no `cd` prefix needed.\n"
+        f"{_INTEGRITY_LINES}"
         "- When the task is done, reply with a plain-text summary and no tool call."
     )
 
@@ -235,6 +251,7 @@ def _minimal_rules_block(has_idx: bool, *, has_graph: bool = False) -> str:
         f"{_GRAPH_LINE if has_graph else ''}"
         f"{recall_line}"
         "- Verify your change by running the relevant tests.\n"
+        f"{_INTEGRITY_LINES}"
         "- When the task is done, reply with a plain-text summary and no tool call."
     )
 
@@ -548,6 +565,233 @@ def trim_history(messages: list[dict[str, Any]], max_messages: int = 10) -> list
     tail = _strip_orphan_assistant_tool_calls(tail)
 
     return system + first_user + tail
+
+
+# ── Layer 1b: fold — token-budgeted trimming that leaves a ledger ────────
+
+LEDGER_MARKER = "_squishy_ledger"
+# Entries shown in the ledger; older ones are counted, not listed.
+_LEDGER_SHOW = 40
+_LEDGER_HEAD = (
+    "My earlier steps, folded to keep the context small (their full output is "
+    "no longer shown; re-run a step only if you need its exact output):"
+)
+
+
+def _msg_tokens(m: dict[str, Any]) -> int:
+    return int(message_chars(m) / CHARS_PER_TOKEN) + PER_MSG_OVERHEAD
+
+
+def _one_line(text: str, limit: int) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def _last_line(text: str) -> str:
+    for line in reversed(str(text).splitlines()):
+        if line.strip():
+            return line.strip()
+    return ""
+
+
+def _outcome(name: str, content: str, anchored: bool) -> str:
+    """One short phrase for what a tool call returned."""
+    body, _, notice = content.partition("\n\n[")
+    loop = " [loop warned]" if "[loop]" in content else ""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        data = _salvage(body)
+        if data is None:
+            return (_one_line(body, 80) if body.strip() else "ok") + loop
+    if not isinstance(data, dict):
+        return "ok" + loop
+    if data.get("error"):
+        return "error: " + _one_line(data["error"], 200 if anchored else 100) + loop
+    if "exit_code" in data:
+        tail = _last_line(data.get("stderr") or "") if data.get("exit_code") else ""
+        tail = tail or _last_line(data.get("stdout") or "")
+        width = 100 if data.get("exit_code") else 60
+        return f"exit {data.get('exit_code')}: {_one_line(tail, width)}" + loop
+    if name == "read_file" or data.get("_elided_read"):
+        if "start_line" in data and "end_line" in data:
+            return f"read lines {data['start_line']}-{data['end_line']}" + loop
+        return "read" + loop
+    if "count" in data:
+        return f"{data['count']} results" + loop
+    return "ok" + loop
+
+
+_ERR_RE = re.compile(r'"error"\s*:\s*"((?:[^"\\]|\\.)*)')
+_EXIT_RE = re.compile(r'"exit_code"\s*:\s*(-?\d+)')
+
+
+def _salvage(body: str) -> dict[str, Any] | None:
+    """The fields that matter from a result JSON that snipping broke."""
+    if body.startswith("[read_file("):
+        return {"_elided_read": True}
+    err = _ERR_RE.search(body)
+    if err:
+        return {"error": err.group(1)}
+    code = _EXIT_RE.search(body)
+    if code:
+        tail = body.rsplit("\\n", 2)[-1] if "\\n" in body else body[-120:]
+        return {"exit_code": int(code.group(1)), "stdout": tail.strip('"}, ')}
+    return None
+
+
+def _ledger_entries(dropped: list[dict[str, Any]]) -> list[str]:
+    results = {
+        m.get("tool_call_id"): m for m in dropped if m.get("role") == "tool"
+    }
+    entries: list[str] = []
+    for m in dropped:
+        role = m.get("role")
+        content = m.get("content") or ""
+        if role == "user" and isinstance(content, str):
+            # Harness notices are not requests; a follow-up from the user is,
+            # and losing it is how an interactive session forgets the ask.
+            if content.strip() and not content.startswith("[system]"):
+                entries.append(f"user asked: {_one_line(content, 200)}")
+        elif role == "assistant":
+            calls = m.get("tool_calls") or []
+            if not calls and isinstance(content, str) and content.strip():
+                entries.append(f"I said: {_one_line(content, 120)}")
+            for tc in calls:
+                fn = tc.get("function") or {}
+                name = str(fn.get("name", "?"))
+                try:
+                    args = json.loads(fn.get("arguments") or "{}")
+                except ValueError:
+                    args = {}
+                res = results.get(tc.get("id"))
+                outcome = "no result" if res is None else _outcome(
+                    name, str(res.get("content") or ""), bool(res.get("_squishy_anchor")),
+                )
+                entries.append(f"{brief_call(name, args if isinstance(args, dict) else {})} → {outcome}")
+    return entries
+
+
+def _render_ledger(entries: list[str]) -> str:
+    # Collapse consecutive duplicates: "x (×3)" reads as the loop it was.
+    collapsed: list[tuple[str, int]] = []
+    for e in entries:
+        if collapsed and collapsed[-1][0] == e:
+            collapsed[-1] = (e, collapsed[-1][1] + 1)
+        else:
+            collapsed.append((e, 1))
+    lines = [f"{e} (×{n})" if n > 1 else e for e, n in collapsed]
+    omitted = max(0, len(lines) - _LEDGER_SHOW)
+    shown = lines[omitted:]
+    out = [_LEDGER_HEAD]
+    if omitted:
+        out.append(f"({omitted} earlier steps omitted)")
+    first = omitted + 1
+    out.extend(f"{first + i}. {line}" for i, line in enumerate(shown))
+    calls: dict[str, int] = {}
+    for e in entries:
+        call = e.split(" → ", 1)[0]
+        if " → " in e:
+            calls[call] = calls.get(call, 0) + 1
+    repeated = sorted(
+        ((c, n) for c, n in calls.items() if n >= 3), key=lambda x: -x[1],
+    )[:5]
+    if repeated:
+        out.append(
+            "Repeated already: " + ", ".join(f"{c} ×{n}" for c, n in repeated)
+            + ". Do not repeat these again unless something changed."
+        )
+    return "\n".join(out)
+
+
+def context_breakdown(messages: list[dict[str, Any]]) -> list[tuple[str, int]]:
+    """Estimated tokens per kind of message, largest first: what ``/context`` shows."""
+    totals: dict[str, int] = {}
+    first_user_seen = False
+    for m in messages:
+        role = m.get("role")
+        if m.get(LEDGER_MARKER):
+            kind = "step ledger"
+        elif role == "system":
+            kind = "system prompt"
+        elif role == "user" and not first_user_seen:
+            kind, first_user_seen = "task", True
+        elif role == "user":
+            kind = "user / notices"
+        elif role == "tool":
+            kind = "tool output"
+        else:
+            kind = "assistant"
+        totals[kind] = totals.get(kind, 0) + _msg_tokens(m)
+    return sorted(totals.items(), key=lambda kv: -kv[1])
+
+
+def fold_history(
+    messages: list[dict[str, Any]],
+    *,
+    high_tokens: int,
+    low_tokens: int,
+    min_keep: int = 4,
+) -> list[dict[str, Any]]:
+    """Bound history by tokens, replacing what is dropped with a step ledger.
+
+    Nothing happens until the transcript passes ``high_tokens``; then the
+    oldest steps are folded until it is under ``low_tokens``. The gap between
+    the two marks is deliberate: between folds the prompt prefix is
+    byte-stable, so a llama.cpp or vLLM server reuses its prompt cache
+    instead of re-reading the whole history every turn — on a CPU that is
+    the difference between seconds and minutes per turn.
+
+    The dropped span becomes one assistant message right after the task:
+    one line per tool call with its outcome, consecutive duplicates
+    collapsed, follow-up user requests kept verbatim. It is deterministic --
+    no LLM call, which a small model does badly and pays for twice.
+    """
+    snip_old_tool_results(messages)
+    if estimate_message_tokens(messages) <= high_tokens:
+        return messages
+
+    system = [m for m in messages if m.get("role") == "system"]
+    body = [m for m in messages if m.get("role") != "system"]
+    first_user_idx = next((i for i, m in enumerate(body) if m.get("role") == "user"), None)
+    if first_user_idx is None:
+        return messages
+    first_user = body[first_user_idx]
+    ledger_msg = next((m for m in body if m.get(LEDGER_MARKER)), None)
+    rest = [
+        m for i, m in enumerate(body)
+        if i != first_user_idx and not m.get(LEDGER_MARKER)
+    ]
+    if len(rest) <= min_keep:
+        return messages
+
+    fixed = sum(_msg_tokens(m) for m in system) + _msg_tokens(first_user)
+    fixed += _msg_tokens(ledger_msg) if ledger_msg else 0
+    budget = max(0, low_tokens - fixed)
+    start, used = len(rest), 0
+    while start > 0:
+        cost = _msg_tokens(rest[start - 1])
+        if used + cost > budget and len(rest) - start >= min_keep:
+            break
+        used += cost
+        start -= 1
+    # Never open the tail on a tool result whose call was folded away.
+    while start < len(rest) and rest[start].get("role") == "tool":
+        start += 1
+    if start <= 0:
+        return messages
+
+    dropped, tail = rest[:start], rest[start:]
+    prior = list(ledger_msg.get(LEDGER_MARKER) or []) if ledger_msg else []
+    entries = prior + _ledger_entries(dropped)
+    if not entries:
+        return system + [first_user] + _strip_orphan_assistant_tool_calls(tail)
+    new_ledger = {
+        "role": "assistant",
+        "content": _render_ledger(entries),
+        LEDGER_MARKER: entries,
+    }
+    return system + [first_user, new_ledger] + _strip_orphan_assistant_tool_calls(tail)
 
 
 def normalize_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:

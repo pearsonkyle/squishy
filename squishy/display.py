@@ -38,6 +38,17 @@ def fmt_tokens(count: int, context_window: int = 0) -> str:
     return label
 
 
+def context_meter(used: int, window: int, width: int = 10) -> str:
+    """``▰▰▰▱▱▱▱▱▱▱ 4.0K/16.0K 25%`` — how full the context is right now."""
+    used_s = fmt_tokens(used)
+    if window <= 0:
+        return used_s
+    pct = min(100, used * 100 // window)
+    filled = min(width, round(pct * width / 100))
+    bar = "▰" * filled + "▱" * (width - filled)
+    return f"{bar} {used_s}/{fmt_tokens(window)} {pct}%"
+
+
 ICONS = {
     "read_file": "[cyan]📖[/]",
     "write_file": "[green]✎[/]",
@@ -66,6 +77,9 @@ class Stats:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     context_window: int = 0
+    # Size of the most recent request (prompt + reply): how full the window
+    # is now. The totals above are cumulative and say nothing about that.
+    context_tokens: int = 0
 
     @property
     def tokens(self) -> int:
@@ -88,6 +102,30 @@ class Display:
         # Live or the two will fight for the same screen rows.
         self._spinner: Live | None = None
 
+    def note_context(self, tokens: int) -> None:
+        """Record the size of the latest request, for the context meter."""
+        self.stats.context_tokens = max(0, int(tokens))
+
+    def context_panel(
+        self, rows: list[tuple[str, int]], window: int, strategy: str,
+        high: float, low: float,
+    ) -> None:
+        """Print what is in the context window, for ``/context``."""
+        total = sum(n for _, n in rows)
+        lines = [f"[bold]{context_meter(total, window, width=20)}[/]", ""]
+        for label, n in rows:
+            pct = f"{n * 100 // total:>3}%" if total else "   "
+            lines.append(f"  {label:<16} {fmt_tokens(n):>7}  {pct}")
+        lines.append("")
+        if strategy == "fold" and window:
+            lines.append(
+                f"[dim]fold: at {int(high * 100)}% of the window the oldest steps "
+                f"become a one-line ledger, down to {int(low * 100)}%. /compact folds now.[/]"
+            )
+        else:
+            lines.append(f"[dim]history: {strategy}[/]")
+        self.console.print(Panel("\n".join(lines), title="context", border_style="blue"))
+
     def set_mode(self, mode: str) -> None:
         """Record the current permission mode so it can be shown alongside
         live output (turn headers, mode change notifications, etc.)."""
@@ -101,13 +139,28 @@ class Display:
         color = MODE_COLORS.get(m, "ansigray")
         return f"[{color}]\\[{m}][/]"
 
-    def banner(self, base_url: str, model: str) -> None:
+    def banner(
+        self, base_url: str, model: str, *, context_window: int = 0,
+        tools: str = "", mode: str = "",
+    ) -> None:
         self.model = model
+        extra = []
+        if context_window:
+            extra.append(f"context:  [cyan]{fmt_tokens(context_window)}[/] tokens")
+        if tools or mode:
+            extra.append(
+                f"mode:     [cyan]{mode or self.mode}[/]"
+                + (f"   tools: [cyan]{tools}[/]" if tools else "")
+            )
         self.console.print(
             Panel.fit(
-                f"[bold]squishy[/] — local coding agent\n"
-                f"endpoint: [cyan]{base_url}[/]\n"
-                f"model:    [cyan]{model}[/]",
+                "\n".join([
+                    "[bold]squishy[/] — local coding agent",
+                    f"endpoint: [cyan]{rich_escape(base_url)}[/]",
+                    f"model:    [cyan]{rich_escape(model)}[/]",
+                    *extra,
+                    "[dim]/help for commands · shift-tab cycles mode · @file attaches a file[/]",
+                ]),
                 border_style="blue",
             )
         )
@@ -359,21 +412,36 @@ class Display:
     def error(self, s: str) -> None:
         self.console.print(f"[red]✗ {rich_escape(s)}[/]")
 
-    def summary(self, turns: int, elapsed_s: float) -> None:
+    def summary(
+        self, turns: int, elapsed_s: float, *, ok: bool = True, note: str = "",
+    ) -> None:
         s = self.stats
-        cw = s.context_window
-        prompt_str = fmt_tokens(s.prompt_tokens, cw)
-        comp_str = fmt_tokens(s.completion_tokens)
         lines = [
-            f"turns: {turns}  |  elapsed: {elapsed_s:.1f}s  |  prompt: {prompt_str}  |  completion: {comp_str}",
+            f"turns: {turns}  |  elapsed: {elapsed_s:.1f}s  |  "
+            f"tokens: {fmt_tokens(s.prompt_tokens)} in / {fmt_tokens(s.completion_tokens)} out",
         ]
+        if s.context_tokens:
+            lines.append(f"context: {context_meter(s.context_tokens, s.context_window)}")
         if s.files_created:
             lines.append(f"created: {', '.join(sorted(s.files_created))}")
         if s.files_edited:
             lines.append(f"edited:  {', '.join(sorted(s.files_edited))}")
         if s.commands_run:
             lines.append(f"commands: {s.commands_run}")
-        self.console.print(Panel("\n".join(lines), title="✓ done", border_style="green"))
+        if note:
+            lines.append(note)
+        title, border = ("✓ done", "green") if ok else ("■ stopped", "yellow")
+        self.console.print(
+            Panel(rich_escape("\n".join(lines)), title=title, border_style=border)
+        )
+
+    def loop_notice(self, text: str) -> None:
+        """One dim line when the loop guard fires, so a change of course is explained."""
+        first = text.removeprefix("[loop] ").split(". ")[0]
+        if len(first) > 140:
+            first = first[:137] + "..."
+        self.stop_thinking()
+        self.console.print(f"  [yellow]↻ loop:[/] [dim]{rich_escape(first)} — sampling hotter[/]")
 
     def status(self, mode: str) -> None:
         """Display current configuration and tool availability."""

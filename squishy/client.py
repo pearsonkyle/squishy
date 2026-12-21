@@ -8,6 +8,7 @@ Retry policy: exponential backoff on transient failures (timeout, connection,
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -24,6 +25,7 @@ from tenacity import (
     wait_exponential,
 )
  
+from squishy.degenerate import RepetitionWatch
 from squishy.errors import LLMError
  
 log = logging.getLogger("squishy.client")
@@ -141,6 +143,35 @@ class Client:
             log.debug("health check failed: %s", e)
             return False
 
+    async def discover_context_window(
+        self, *, timeout: float = 5.0, transport: httpx.AsyncBaseTransport | None = None,
+    ) -> int:
+        """Ask a llama.cpp server for its context size (``GET /props``).
+
+        llama.cpp does not put ``context_length`` on ``/v1/models``, so without
+        this squishy assumed 32k against a server started with ``-c 8192`` and
+        sized history and tool output for a window four times too large. The
+        server answers the first request past its window with an error, which
+        on a small model is most of a run. Returns 0, quietly, when the
+        endpoint has no such route.
+        """
+        root = self.base_url.rstrip("/")
+        if root.endswith("/v1"):
+            root = root[:-3]
+        try:
+            async with httpx.AsyncClient(timeout=timeout, transport=transport) as http:
+                r = await http.get(f"{root}/props")
+            if r.status_code != 200:
+                return 0
+            settings = r.json().get("default_generation_settings") or {}
+            n = settings.get("n_ctx")
+            if isinstance(n, int) and n > 0:
+                self.context_window = n
+                return n
+        except Exception as e:  # noqa: BLE001
+            log.debug("context window discovery failed: %s", e)
+        return 0
+
     async def discover_model_name(self, *, timeout: float = 10.0) -> str:
         """Try to discover the actual model name from the endpoint.
 
@@ -188,6 +219,7 @@ class Client:
         stream: bool = True,
         on_text: OnTextFn | None = None,
         on_retry: OnRetryFn | None = None,
+        temperature: float | None = None,
     ) -> CompletionResult:
         """Run one chat completion. Retries transient failures with exponential backoff.
 
@@ -237,8 +269,10 @@ class Client:
                             self.max_retries,
                         )
                     if stream:
-                        return await self._complete_stream(messages, tools, on_text)
-                    return await self._complete_sync(messages, tools)
+                        return await self._complete_stream(
+                            messages, tools, on_text, temperature,
+                        )
+                    return await self._complete_sync(messages, tools, temperature)
         except APIStatusError as e:
             # Azure / OpenAI content-filter rejections are 400s with
             # `content_filter` in the body.  These are deterministic — retrying
@@ -275,6 +309,7 @@ class Client:
  
     def _build_create_kwargs(
         self, messages: list[dict[str, Any]], tools: list[dict[str, Any]],
+        temperature: float | None = None,
     ) -> dict[str, Any]:
         # gpt-5 / o-series reasoning models reject `max_tokens` and require
         # `max_completion_tokens` instead.  Detect by model name prefix.
@@ -285,10 +320,10 @@ class Client:
         )
         kwargs: dict[str, Any] = dict(
             model=self.model,
-            messages=messages,
+            messages=wire_messages(messages),
             tools=tools or None,
             tool_choice="auto" if tools else None,
-            temperature=self.temperature,
+            temperature=self.temperature if temperature is None else temperature,
         )
         if is_reasoning_family:
             kwargs["max_completion_tokens"] = self.max_tokens
@@ -301,10 +336,11 @@ class Client:
         return kwargs
 
     async def _complete_sync(
-        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
+        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]],
+        temperature: float | None = None,
     ) -> CompletionResult:
         resp = await self._client.chat.completions.create(
-            **self._build_create_kwargs(messages, tools),
+            **self._build_create_kwargs(messages, tools, temperature),
             stream=False,
         )
         choice = resp.choices[0]
@@ -313,7 +349,9 @@ class Client:
         for tc in getattr(msg, "tool_calls", None) or []:
             calls.append(_parse_tool_call(tc.id, tc.function.name, tc.function.arguments or "{}"))
         # Capture reasoning separately for training data export.
-        reasoning = getattr(msg, "reasoning", None) or ""
+        reasoning = (
+            getattr(msg, "reasoning", None) or getattr(msg, "reasoning_content", None) or ""
+        )
         # Fallback: some models (Qwen3 thinking mode) put text in `reasoning`.
         # Use `is None` check so an explicit empty-string content doesn't leak reasoning.
         text = msg.content if msg.content is not None else (reasoning or "")
@@ -324,6 +362,9 @@ class Client:
                 calls = xml_calls
                 text = _strip_xml_tool_calls(text)
                 log.debug("parsed %d XML tool call(s) from text", len(calls))
+        if not calls and text:
+            calls, text = _json_calls_from_text(text, tools)
+        text = strip_echoed_tool_responses(text)
         return CompletionResult(
             text=text,
             tool_calls=calls,
@@ -337,12 +378,20 @@ class Client:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
         on_text: OnTextFn | None,
+        temperature: float | None = None,
     ) -> CompletionResult:
         stream: AsyncIterator[Any] = await self._client.chat.completions.create(
-            **self._build_create_kwargs(messages, tools),
+            **self._build_create_kwargs(messages, tools, temperature),
             stream=True,
             stream_options={"include_usage": True},
         )
+        # One watch per channel: a reply can degenerate in its visible text,
+        # its reasoning, or inside a tool call's arguments (a write_file whose
+        # content is one line repeated until the token cap).
+        text_watch, reasoning_watch, args_watch = (
+            RepetitionWatch(), RepetitionWatch(), RepetitionWatch(min_span=1200, min_copies=8)
+        )
+        degenerate = ""
  
         text_parts: list[str] = []
         reasoning_parts: list[str] = []
@@ -359,12 +408,19 @@ class Client:
                 continue
             delta = chunk.choices[0].delta
             # Capture reasoning separately for training data export.
-            delta_reasoning = getattr(delta, "reasoning", None)
+            delta_reasoning = (
+                getattr(delta, "reasoning", None)
+                or getattr(delta, "reasoning_content", None)
+            )
             if delta_reasoning:
                 reasoning_parts.append(delta_reasoning)
+                if reasoning_watch.feed(delta_reasoning):
+                    degenerate = "reasoning"
             raw_content = getattr(delta, "content", None)
             if raw_content is not None:
                 text_parts.append(raw_content)
+                if text_watch.feed(raw_content):
+                    degenerate = "text"
                 if on_text is not None:
                     result = on_text(raw_content)
                     if result is not None:
@@ -378,6 +434,14 @@ class Client:
                     slot["name"] = tc.function.name
                 if tc.function and tc.function.arguments:
                     slot["arguments"] += tc.function.arguments
+                    if args_watch.feed(tc.function.arguments):
+                        degenerate = "tool_args"
+            if degenerate:
+                # Stop paying for the rest of a reply that is repeating itself.
+                # Closing the stream aborts the request server-side.
+                with contextlib.suppress(Exception):
+                    await stream.close()  # type: ignore[attr-defined]
+                break
             if chunk.choices[0].finish_reason:
                 finish_reason = chunk.choices[0].finish_reason
             # Capture usage from the final chunk if the provider includes it.
@@ -385,6 +449,11 @@ class Client:
             if chunk_usage is not None:
                 usage = _usage_dict(chunk_usage)
 
+        if degenerate:
+            log.warning("stream degenerated into repetition (%s); cut off", degenerate)
+            finish_reason = "repetition"
+            if degenerate == "tool_args":
+                tc_buf = {}  # truncated arguments are not a call worth running
         calls = [
             _parse_tool_call(
                 tc_buf[i]["id"] or f"call_{i}",
@@ -393,8 +462,11 @@ class Client:
             )
             for i in sorted(tc_buf)
         ]
-        text = "".join(text_parts)
-        reasoning = "".join(reasoning_parts)
+        text = text_watch.kept_text() if degenerate == "text" else "".join(text_parts)
+        reasoning = (
+            reasoning_watch.kept_text() if degenerate == "reasoning"
+            else "".join(reasoning_parts)
+        )
         # Fallback: use reasoning as text when no content was streamed
         # (mirrors sync path: msg.content is None -> use reasoning).
         if not text and reasoning:
@@ -406,6 +478,9 @@ class Client:
                 calls = xml_calls
                 text = _strip_xml_tool_calls(text)
                 log.debug("parsed %d XML tool call(s) from stream", len(calls))
+        if not calls and text:
+            calls, text = _json_calls_from_text(text, tools)
+        text = strip_echoed_tool_responses(text)
         return CompletionResult(
             text=text,
             tool_calls=calls,
@@ -415,6 +490,54 @@ class Client:
         )
  
  
+def wire_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The messages as the endpoint should see them: private keys removed.
+
+    The loop stamps bookkeeping on message dicts (``_squishy_anchor``,
+    ``_squishy_read_path``, the step ledger's entry list). They are squishy's,
+    not the protocol's; a strict endpoint may reject unknown fields, and a
+    chat template that iterates a message's keys would render them.
+    """
+    out = []
+    for m in messages:
+        if any(k.startswith("_squishy") for k in m):
+            m = {k: v for k, v in m.items() if not k.startswith("_squishy")}
+        out.append(m)
+    return out
+
+
+# Where local servers listen by default: LM Studio, llama.cpp, Ollama, vLLM.
+LOCAL_ENDPOINTS = (
+    "http://127.0.0.1:1234/v1",
+    "http://127.0.0.1:8080/v1",
+    "http://127.0.0.1:11434/v1",
+    "http://127.0.0.1:8000/v1",
+)
+
+
+async def probe_endpoints(
+    candidates: list[str] | tuple[str, ...] = LOCAL_ENDPOINTS,
+    *,
+    timeout: float = 1.5,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> str | None:
+    """The first base URL whose ``/models`` answers, or None.
+
+    Lets ``squishy`` start with no flags at all against whatever local server
+    happens to be running, instead of failing on LM Studio's port when the
+    user started llama.cpp.
+    """
+    async with httpx.AsyncClient(timeout=timeout, transport=transport) as http:
+        for url in candidates:
+            try:
+                r = await http.get(url.rstrip("/") + "/models")
+            except Exception:  # noqa: BLE001
+                continue
+            if r.status_code == 200:
+                return url
+    return None
+
+
 # Regex for Qwen3-style XML tool calls:
 #   <tool_call>
 #   <function=NAME>
@@ -457,6 +580,98 @@ def _parse_xml_tool_calls(text: str) -> list[ToolCall]:
 def _strip_xml_tool_calls(text: str) -> str:
     """Remove XML tool call blocks from text, returning remaining content."""
     return _XML_TOOL_CALL_RE.sub("", text).strip()
+
+
+_HERMES_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
+_FENCE_RE = re.compile(r"```(?:json|tool_call)?\s*|```")
+
+
+def _tool_names(tools: list[dict[str, Any]]) -> frozenset[str]:
+    return frozenset(
+        str((t.get("function") or {}).get("name", "")) for t in tools or [] if isinstance(t, dict)
+    )
+
+
+def _scan_json_calls(
+    text: str, known: frozenset[str],
+) -> list[tuple[int, int, ToolCall]]:
+    """``(start, end, call)`` for every JSON object in ``text`` naming a known tool."""
+    found: list[tuple[int, int, ToolCall]] = []
+    decoder = json.JSONDecoder()
+    i = text.find("{")
+    while i != -1:
+        try:
+            obj, end = decoder.raw_decode(text, i)
+        except ValueError:
+            i = text.find("{", i + 1)
+            continue
+        if isinstance(obj, dict) and obj.get("name") in known:
+            args = obj.get("arguments", obj.get("parameters", {}))
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    args = {"_tool_arg_error": "invalid JSON in tool arguments", "_raw": args[:800]}
+            if not isinstance(args, dict):
+                args = {"_tool_arg_error": "expected JSON object", "_raw": str(args)[:800]}
+            found.append((i, end, ToolCall(
+                id=f"call_json_{len(found)}", name=str(obj["name"]), args=args,
+            )))
+        i = text.find("{", end if isinstance(obj, dict) else i + 1)
+    return found
+
+
+def _parse_json_tool_calls(text: str, known: frozenset[str]) -> list[ToolCall]:
+    """Tool calls a model wrote as JSON text instead of a structured call.
+
+    Small models served without a matching tool-call parser (Qwen2.5-Coder
+    0.5B under llama.cpp is the measured case) answer a task with
+    ``{"name": "read_file", "arguments": {...}}`` as plain content, and the
+    loop took that for a finished prose answer after one turn. Only names in
+    the offered schema count, so a JSON example in prose is never executed.
+    """
+    return [c for _, _, c in _scan_json_calls(text, known)]
+
+
+def _strip_json_tool_calls(text: str, known: frozenset[str]) -> str:
+    spans = _scan_json_calls(text, known)
+    out, last = [], 0
+    for start, end, _ in spans:
+        out.append(text[last:start])
+        last = end
+    out.append(text[last:])
+    rest = "".join(out).replace("<tool_call>", "").replace("</tool_call>", "")
+    return _FENCE_RE.sub("", rest).strip()
+
+
+_ECHO_RE = re.compile(r"<tool_response>.*?(?:</tool_response>|$)", re.DOTALL)
+
+
+def strip_echoed_tool_responses(text: str) -> str:
+    """Drop ``<tool_response>`` blocks a model wrote into its own reply.
+
+    The chat template wraps tool results in ``<tool_response>`` tags, and a
+    small model imitates what it sees: Qwen2.5-Coder 1.5B answered a failing
+    test run with ``<tool_response>\n\n</tool_response>``. Taken at face
+    value that is a final prose answer and the run ends; stripped, it is
+    the empty reply it really is, and the empty-response retry handles it.
+    """
+    if "<tool_response>" not in text:
+        return text
+    return _FENCE_RE.sub("", _ECHO_RE.sub("", text)).strip()
+
+
+def _json_calls_from_text(
+    text: str, tools: list[dict[str, Any]],
+) -> tuple[list[ToolCall], str]:
+    known = _tool_names(tools)
+    if not known or "{" not in text:
+        return [], text
+    calls = _parse_json_tool_calls(text, known)
+    if not calls:
+        return [], text
+    log.debug("parsed %d JSON tool call(s) from text", len(calls))
+    return calls, _strip_json_tool_calls(text, known)
 
 
 def _parse_tool_call(call_id: str, name: str, arguments: str) -> ToolCall:

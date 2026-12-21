@@ -29,6 +29,8 @@ class FakeClient:
     # Schemas offered per request — lets tests assert on what the model was
     # actually shown, not just what it was asked.
     tools_seen: list[list[dict[str, Any]]] = field(default_factory=list)
+    # Temperature override per request (None = the client's default).
+    temperatures: list[float | None] = field(default_factory=list)
     _i: int = 0
 
     async def health(self) -> bool:
@@ -42,7 +44,9 @@ class FakeClient:
         stream: bool = True,
         on_text: Any = None,
         on_retry: Any = None,
+        temperature: float | None = None,
     ) -> CompletionResult:
+        self.temperatures.append(temperature)
         self.calls_seen.append(list(messages))
         self.tools_seen.append(list(tools or []))
         if self._i >= len(self.script):

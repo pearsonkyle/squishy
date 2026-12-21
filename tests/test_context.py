@@ -531,3 +531,13 @@ def test_normalize_merges_consecutive_prose_assistants():
     out = normalize_messages(msgs)
     assert [m["role"] for m in out] == ["user", "assistant"]
     assert "part 1" in out[-1]["content"] and "part 2" in out[-1]["content"]
+
+
+def test_every_profile_forbids_faking_success(tmp_path):
+    from squishy.context import build_system_prompt, detect_project
+
+    project = detect_project(str(tmp_path))
+    for profile in ("standard", "minimal", "graph", "shell"):
+        prompt = build_system_prompt(str(tmp_path), project, False, "yolo", profile)
+        assert "just to make it" in prompt, profile
+        assert "try again" in prompt, profile

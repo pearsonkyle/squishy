@@ -25,16 +25,27 @@ SANDBOX_ALLOWED_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TERM")
 def _cap_output(raw: bytes, cap: int) -> tuple[str, bool]:
     """Return (decoded-and-capped, truncated?).
 
-    Keeps the tail — usually the most diagnostic part of long outputs
-    (tracebacks, test failures). Prepends an explicit marker when truncation
-    happens so the model knows it didn't see everything.
+    Keeps a third of the budget from the head and two thirds from the tail,
+    the split the Pi-family harnesses use. The tail holds the traceback and
+    the test summary; the head holds what a tail-only cut threw away -- the
+    first compiler error (the one that matters; the rest cascade from it),
+    a usage line, the header of a listing. A marker in the middle says how
+    much was dropped, so the model knows it did not see everything.
     """
     text = raw.decode("utf-8", errors="replace")
     if len(text) <= cap:
         return text, False
-    dropped = len(text) - cap
-    marker = f"…<truncated {dropped} bytes of head>\n"
-    return marker + text[-cap:], True
+    head_n = cap // 3
+    tail_n = cap - head_n
+    dropped = len(text) - head_n - tail_n
+    head = text[:head_n]
+    # Cut the head at a line boundary when one is near, so no line is split.
+    nl = head.rfind("\n")
+    if nl > head_n // 2:
+        dropped += len(head) - nl - 1
+        head = head[: nl + 1]
+    marker = f"\n…<truncated {dropped} chars>…\n"
+    return head + marker + text[-tail_n:], True
  
  
 def _looks_like_pytest(text: str) -> bool:
