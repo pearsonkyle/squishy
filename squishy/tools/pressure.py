@@ -26,6 +26,10 @@ rather than counting commands for the whole run.
 
 from __future__ import annotations
 
+import json
+import re
+
+from squishy.loopguard import LoopFinding
 from squishy.tools.base import ToolContext, ToolResult
 
 # Consecutive commands with nothing edited before the harness says so. Eight
@@ -80,6 +84,47 @@ _BUDGET_LATE = (
     "been edited. Make the edit on your next call, using the best explanation "
     "you have. An unedited run scores zero; a partial fix does not."
 )
+
+
+# Result fields that change on every call without meaning anything new (and
+# the harness's own commentary, e.g. the shell echo counter's note). Left
+# in, they make two identical outcomes hash differently and hide the loop.
+_VOLATILE_KEY = re.compile(r"(?i)^(note|hint|warning)$|duration|elapsed|_ms$|timing|echo|hits")
+
+# From this many consecutive findings on, the notice gives explicit permission
+# to stop. agent-loop-bench's traps include tasks whose right answer is "this
+# cannot be done here", and a small model will not stop unless told it may.
+_LOOP_STOP_AT = 3
+
+
+def _outcome_text(result: ToolResult) -> str:
+    data = {
+        k: v for k, v in (result.data or {}).items() if not _VOLATILE_KEY.search(str(k))
+    }
+    return json.dumps(data, sort_keys=True, default=str)[:20_000] + "|" + result.error
+
+
+def loop_note(finding: LoopFinding, level: int) -> str:
+    """The `[loop]` notice: name the loop, then say what to do instead."""
+    if finding.failed:
+        hint = (
+            "The same error keeps coming back. Change the command or the code "
+            "that causes it, or check the assumption behind it (does that "
+            "file, function or command actually exist?)."
+        )
+    else:
+        hint = (
+            "You already have this output — use it. Make the change it points "
+            "to, or move on to a different file or command."
+        )
+    text = f"[loop] {finding.describe()} Repeating it will not change anything. {hint}"
+    if level >= _LOOP_STOP_AT:
+        text += (
+            f" (loop warning #{level}) If you cannot make progress, stop calling "
+            "tools and reply in plain text with what you found and what is "
+            "blocking you."
+        )
+    return text
 
 
 def record_outcome(ctx: ToolContext, name: str, result: ToolResult) -> None:
@@ -168,8 +213,14 @@ def apply(
     record_outcome(ctx, name, result)
     parts: list[str] = []
     tags: list[str] = []
+    finding = ctx.loop_guard.observe(name, args or {}, _outcome_text(result))
     repeat = repeat_note(ctx, name, args or {}, failed=not result.success)
-    if repeat:
+    if finding is not None:
+        # The loop notice names the same calls with more context; saying both
+        # would spend tokens repeating ourselves at a model that is looping.
+        parts.append(loop_note(finding, ctx.loop_guard.streak))
+        tags.append("loop")
+    elif repeat:
         parts.append(repeat)
         tags.append("repeat")
     edit_note, edit_tags = pressure_note(ctx)
@@ -187,6 +238,6 @@ def apply(
 
 
 __all__ = [
-    "PROBE_LIMIT", "apply", "budget_notice", "pressure_note", "record_outcome",
-    "repeat_note",
+    "PROBE_LIMIT", "apply", "budget_notice", "loop_note", "pressure_note",
+    "record_outcome", "repeat_note",
 ]

@@ -19,9 +19,10 @@ from prompt_toolkit.key_binding import KeyBindings
 
 from squishy.agent import Agent
 from squishy.async_input import ModeCycler
-from squishy.client import Client
+from squishy.client import Client, probe_endpoints
 from squishy.config import Config
-from squishy.display import MODE_COLORS, Display, Stats
+from squishy.context import context_breakdown
+from squishy.display import MODE_COLORS, Display, Stats, context_meter, fmt_tokens
 from squishy.errors import AgentCancelled, AgentTimeout, LLMError
 from squishy.file_browser import format_reference_list, inject_references_with_missing
 from squishy.session import (
@@ -34,7 +35,6 @@ from squishy.session import (
 from squishy.tool_restrictions import TOOL_PROFILES
 from squishy.tools.base import Tool
 
-
 # Slash commands that take no arguments — typing extra text is almost
 # always a typo (e.g. ``/clear all``) that we silently swallowed before.
 _NO_ARG_SLASH_CMDS: frozenset[str] = frozenset({
@@ -42,6 +42,8 @@ _NO_ARG_SLASH_CMDS: frozenset[str] = frozenset({
     "/help",
     "/clear", "/new",
     "/status",
+    "/context",
+    "/compact",
     "/session",
     "/sessions",
 })
@@ -72,13 +74,24 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         help=f"Turn cap (uses config default: {default_turns})",
     )
     p.add_argument("--temperature", type=float, default=None)
+    p.add_argument("--max-tokens", type=int, default=None, help="Reply token cap per turn")
+    p.add_argument(
+        "--context", dest="context_strategy", choices=("fold", "trim"), default=None,
+        help="History strategy: fold (default; old steps become a one-line "
+             "ledger) or trim (keep the last N messages)",
+    )
+    p.add_argument(
+        "--small", action="store_true",
+        help="Preset for small local models: minimal tool set and a 2048-token "
+             "reply cap (explicit --tools / --max-tokens still win)",
+    )
     p.add_argument("--timeout", type=float, default=None, help="Task timeout in seconds")
     p.add_argument("--request-timeout", type=float, default=120.0)
     p.add_argument("--max-retries", type=int, default=4)
     p.add_argument("--edits", action="store_true", help="Start in edits mode")
     p.add_argument("--yolo", action="store_true", help="Start in yolo mode (no prompts)")
     p.add_argument(
-        "--tools", dest="tool_profile", choices=sorted(TOOL_PROFILES), default="standard",
+        "--tools", dest="tool_profile", choices=sorted(TOOL_PROFILES), default=None,
         help="Tool profile: standard (all tools the mode allows) or minimal "
              "(shell + file primitives only)",
     )
@@ -113,6 +126,26 @@ def _user_configured_model(args: argparse.Namespace) -> bool:
     return bool(os.environ.get("SQUISHY_MODEL"))
 
 
+def _user_configured_endpoint(args: argparse.Namespace) -> bool:
+    """True when the user named an endpoint (flag or env), so never probe."""
+    if getattr(args, "base_url", None):
+        return True
+    return bool(os.environ.get("SQUISHY_BASE_URL") or os.environ.get("OPENAI_BASE_URL"))
+
+
+def _make_client(cfg: Config, args: argparse.Namespace) -> Client:
+    return Client(
+        base_url=cfg.base_url,
+        api_key=cfg.api_key,
+        model=cfg.model,
+        temperature=cfg.temperature,
+        max_tokens=cfg.max_tokens,
+        request_timeout=args.request_timeout,
+        max_retries=args.max_retries,
+        thinking=cfg.thinking,
+    )
+
+
 def _build_config(args: argparse.Namespace) -> Config:
     cfg = Config()
     if args.base_url:
@@ -125,11 +158,21 @@ def _build_config(args: argparse.Namespace) -> Config:
         cfg.max_turns = args.max_turns
     if args.temperature is not None:
         cfg.temperature = args.temperature
-    elif args.yolo:
+    # Not an `elif` of the temperature branch: `--temperature 0.7 --yolo` used
+    # to silently drop the mode and start in edits.
+    if args.yolo:
         cfg.permission_mode = "yolo"
     elif args.edits:
         cfg.permission_mode = "edits"
-    cfg.tool_profile = getattr(args, "tool_profile", "standard")
+    if getattr(args, "small", False):
+        cfg.tool_profile = "minimal"
+        cfg.max_tokens = 2048
+    if getattr(args, "tool_profile", None):
+        cfg.tool_profile = args.tool_profile
+    if getattr(args, "max_tokens", None):
+        cfg.max_tokens = args.max_tokens
+    if getattr(args, "context_strategy", None):
+        cfg.context_strategy = args.context_strategy
     if args.no_sandbox:
         cfg.use_sandbox = False
     if args.sandbox:
@@ -155,19 +198,11 @@ def _bottom_toolbar(cfg: Config, display: Display):
     def _render():
         color = MODE_COLORS.get(cfg.permission_mode, "ansigray")
         s = display.stats
-        cw = s.context_window
-        total = s.tokens
-        if total:
-            from squishy.display import fmt_tokens
-            prompt_str = fmt_tokens(s.prompt_tokens, cw)
-            comp_str = fmt_tokens(s.completion_tokens)
-            token_str = f"tokens: {fmt_tokens(total, cw)} prompt:{prompt_str} comp:{comp_str}"
-        else:
-            token_str = "tokens: 0"
+        meter = context_meter(s.context_tokens, s.context_window, width=8)
         return FormattedText([
             ("", " "),
             (f"class:{color}", f"[{cfg.permission_mode}]"),
-            ("", f"  {token_str}  |  shift-tab: cycle mode  |  ctrl-j: newline  |  ctrl-d: exit"),
+            ("", f"  ctx {meter}  ·  /help  ·  shift-tab: mode  ·  ctrl-j: newline  ·  ctrl-d: exit"),
         ])
 
     return _render
@@ -190,16 +225,7 @@ async def _amain() -> None:
     cfg = _build_config(args)
     display = Display()
     display.set_mode(cfg.permission_mode)
-    client = Client(
-        base_url=cfg.base_url,
-        api_key=cfg.api_key,
-        model=cfg.model,
-        temperature=cfg.temperature,
-        max_tokens=cfg.max_tokens,
-        request_timeout=args.request_timeout,
-        max_retries=args.max_retries,
-        thinking=cfg.thinking,
-    )
+    client = _make_client(cfg, args)
 
     try:
         # Discover the endpoint's model list (also picks up context_window).
@@ -209,7 +235,18 @@ async def _amain() -> None:
         # sets SQUISHY_MODEL but the endpoint has multiple models loaded).
         # Bounded at 10s so a dead endpoint can't strand the user on a
         # 120s blank-screen wait — the banner shows up either way.
+        if not _user_configured_endpoint(args) and not await client.health():
+            # Nothing at the default address: look where local servers usually
+            # listen, so `squishy` with no flags finds llama.cpp or Ollama too.
+            found = await probe_endpoints()
+            if found and found != cfg.base_url:
+                display.info(f"no server at {cfg.base_url}; using {found}")
+                cfg.base_url = found
+                await client.aclose()
+                client = _make_client(cfg, args)
         discovered_model = await client.discover_model_name()
+        if not client.context_window and not cfg.context_window:
+            await client.discover_context_window()
         if discovered_model == cfg.model and cfg.model and not _user_configured_model(args):
             # Discovery returned the fallback (configured model). Tell the
             # user the endpoint isn't responding so they can ^C instead of
@@ -221,13 +258,16 @@ async def _amain() -> None:
         if not _user_configured_model(args):
             cfg.model = discovered_model
             client.model = discovered_model
-        display.banner(cfg.base_url, cfg.model)
         # Show % usage against the window the agent actually budgets against:
         # explicit override → endpoint-advertised → assumed default.
         display.stats.context_window = (
             cfg.context_window
             or client.context_window
             or cfg.assumed_context_window
+        )
+        display.banner(
+            cfg.base_url, cfg.model, context_window=display.stats.context_window,
+            tools=cfg.tool_profile, mode=cfg.permission_mode,
         )
 
         if cfg.auto_init:
@@ -526,6 +566,8 @@ async def _interactive(cfg, client, display, prompt_fn, timeout, *, resume_id: s
                 "  /help                     — show this help\n"
                 "  /mode <edits|yolo>        — switch permission mode\n"
                 "  /status                   — show current config\n"
+                "  /context                  — what is filling the context window\n"
+                "  /compact                  — fold old steps into the ledger now\n"
                 "  /clear, /new              — reset session stats and clear screen\n"
                 "  /init [--no-summaries]    — build/refresh repo index + code graph\n"
                 "  /mcp [list|reload|add|remove] — manage MCP servers\n"
@@ -548,13 +590,31 @@ async def _interactive(cfg, client, display, prompt_fn, timeout, *, resume_id: s
             session_id = _create_session_for_agent(cfg, display.model or cfg.model, display)
             current_agent = Agent(cfg, client, display, prompt_fn=prompt_fn, session_id=session_id)
             # Show intro banner with discovered model name
-            display.banner(cfg.base_url, display.model or cfg.model)
+            display.banner(
+                cfg.base_url, display.model or cfg.model,
+                context_window=cw, tools=cfg.tool_profile, mode=cfg.permission_mode,
+            )
             display.info("session cleared.")
             if session_id:
                 display.info(f"[session] {session_id[:12]}…")
             continue
         if line == "/status":
             display.status(cfg.permission_mode)
+            continue
+        if line == "/context":
+            display.context_panel(
+                context_breakdown(current_agent.messages),
+                display.stats.context_window, cfg.context_strategy,
+                cfg.fold_high, cfg.fold_low,
+            )
+            continue
+        if line == "/compact":
+            before, after = current_agent.fold_now()
+            if after < before:
+                display.info(f"folded: {fmt_tokens(before)} → {fmt_tokens(after)} tokens")
+            else:
+                display.info("nothing to fold yet.")
+            display.note_context(after)
             continue
         if line.startswith("/init"):
             _, _, rest = line.partition(" ")

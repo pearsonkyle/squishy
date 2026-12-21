@@ -45,6 +45,7 @@ from squishy.context import (
     build_system_prompt,
     compact_messages,
     detect_project,
+    fold_history,
     normalize_messages,
     trim_history,
 )
@@ -52,6 +53,7 @@ from squishy.display import Display, estimate_tokens
 from squishy.errors import AgentCancelled, AgentTimeout, LLMError
 from squishy.graph import has_graph
 from squishy.index.store import has_index
+from squishy.tokens import estimate_message_tokens
 from squishy.tool_aliases import normalize_call
 from squishy.tools import PromptFn, ToolContext, openai_schemas
 from squishy.tools.scratchpad import render_notes
@@ -533,6 +535,8 @@ class Agent:
 
     async def _run_loop(self, start: float) -> TaskResult:
         st = LoopState(start=start)
+        # A new user turn is a new task: loops are judged within it.
+        self.tool_ctx.loop_guard.reset()
         # Publish so run()'s timeout/cancel handlers can recover state.
         self._active_st = st
         self._active_turn = 0
@@ -616,15 +620,24 @@ class Agent:
                 if len(compacted_msgs) < len(self.messages):
                     did_compact = True
                 self.messages[:] = compacted_msgs
-            # Dynamic history sizing: scale with the model's context window so
-            # 128k models keep more history than 32k models. Bounded so we
-            # don't blow up on absurdly long contexts.
-            if ctx > 0:
-                dyn_max = max(10, min(60, ctx // 4096))
-                hist_cap = max(self.config.max_history_messages, dyn_max)
+            if ctx > 0 and self.config.context_strategy == "fold":
+                # Token-bounded, and what is dropped becomes a step ledger
+                # instead of a hole: a model that cannot see it already ran a
+                # command runs it again, which is a loop the harness made.
+                self.messages[:] = fold_history(
+                    self.messages,
+                    high_tokens=int(ctx * self.config.fold_high),
+                    low_tokens=int(ctx * self.config.fold_low),
+                )
             else:
-                hist_cap = self.config.max_history_messages
-            self.messages[:] = trim_history(self.messages, max_messages=hist_cap)
+                # Dynamic history sizing: scale with the model's context window
+                # so 128k models keep more history than 32k models.
+                if ctx > 0:
+                    dyn_max = max(10, min(60, ctx // 4096))
+                    hist_cap = max(self.config.max_history_messages, dyn_max)
+                else:
+                    hist_cap = self.config.max_history_messages
+                self.messages[:] = trim_history(self.messages, max_messages=hist_cap)
             self._last_persisted_idx = len(self.messages)
             self._full_log_idx = len(self.messages)
 
@@ -673,9 +686,13 @@ class Agent:
             if self.display is not None and not _is_constrained:
                 self.display.start_thinking()
             try:
+                extra: dict[str, Any] = {}
+                heat = self._loop_temperature(st)
+                if heat is not None:
+                    extra["temperature"] = heat
                 completion = await self.client.complete(
                     self.messages, schemas, stream=True, on_text=self._on_text,
-                    on_retry=self._on_client_retry,
+                    on_retry=self._on_client_retry, **extra,
                 )
             except LLMError as e:
                 if self.display:
@@ -719,6 +736,11 @@ class Agent:
 
             st.total_prompt_tokens += completion.prompt_tokens
             st.completion_tokens += completion.completion_tokens
+            if self.display is not None:
+                self.display.note_context(
+                    (completion.prompt_tokens + completion.completion_tokens)
+                    or estimate_message_tokens(self.messages)
+                )
             # Emitted per-turn so a harness can accumulate usage as it happens.
             # Sourcing metrics from TaskResult alone loses them on the common
             # weak-model paths (turn cap, timeout, upstream error).
@@ -730,6 +752,24 @@ class Agent:
                 "total_completion_tokens": st.completion_tokens,
                 "tool_calls": len(completion.tool_calls or []),
             })
+
+            if completion.finish_reason == "repetition" and not completion.tool_calls:
+                st.degenerate_replies += 1
+                st.loop_heat = self.config.loop_heat_turns
+                if st.degenerate_replies >= self.config.max_consecutive_errors:
+                    msg = "model keeps repeating itself"
+                    if self.display:
+                        self.display.error(msg)
+                    return self._build_result(st, success=False, error=msg, turn=turn)
+                # Keep the part before the repetition: it is the model's own
+                # words, and dropping it would leave two user turns adjacent.
+                self.messages.append(prose_msg(completion.text, completion.reasoning))
+                inject_nudge(self, st, turn, (
+                    "[system] Your last reply started repeating the same text "
+                    "and was cut off. Do not repeat it. Take the next concrete "
+                    "step with a tool call, or answer in a few sentences."
+                ), min_gap=0, force=True)
+                continue
 
             # --- No tool calls: prose-only completion ---
             if not completion.tool_calls:
@@ -801,12 +841,30 @@ class Agent:
                     "pressure": list(pressure_tags),
                 })
                 track_tool_outcome(self, st, tc, outcome, turn=turn)
+                if "loop" in pressure_tags:
+                    st.loop_heat = self.config.loop_heat_turns
 
                 if st.consecutive_errors >= self.config.max_consecutive_errors:
                     msg = f"{self.config.max_consecutive_errors} consecutive tool failures — stopping."
                     if self.display:
                         self.display.error(msg)
                     return self._build_result(st, success=False, error=msg, turn=turn)
+
+            # A model that never leaves a loop after repeated warnings would
+            # spend the rest of the budget producing nothing. Stop and hand
+            # control back (to the user, or to the bench's capture path).
+            guard = self.tool_ctx.loop_guard
+            if guard.streak >= self.config.loop_abort_streak > 0:
+                msg = (f"stuck in a loop: {guard.streak} consecutive loop "
+                       "warnings without a new step")
+                if self.display:
+                    self.display.warn(msg)
+                return self._build_result(
+                    st, success=bool(st.files_edited),
+                    error="" if st.files_edited else msg,
+                    final_text="Stopped: the agent was repeating itself." if st.files_edited else "",
+                    turn=turn,
+                )
 
             # A successful edit is real progress — don't let identical
             # verification commands around it trip the loop detector.
@@ -838,6 +896,37 @@ class Agent:
             self.display.warn(msg)
             self._sync_display_stats(st, self.config.max_turns)
         return self._build_result(st, success=False, error=msg, turn=self.config.max_turns)
+
+    def fold_now(self) -> tuple[int, int]:
+        """Fold history down to the low-water mark now (``/compact``).
+
+        Returns ``(tokens_before, tokens_after)``. Uses the same ledger fold
+        as the loop, with the high-water mark at zero so it always fires.
+        """
+        before = estimate_message_tokens(self.messages)
+        ctx = self._context_window()
+        if ctx <= 0:
+            return before, before
+        self.messages[:] = fold_history(
+            self.messages, high_tokens=0, low_tokens=int(ctx * self.config.fold_low / 2),
+        )
+        self._last_persisted_idx = len(self.messages)
+        self._full_log_idx = len(self.messages)
+        self._forget_invisible_reads()
+        return before, estimate_message_tokens(self.messages)
+
+    def _loop_temperature(self, st: LoopState) -> float | None:
+        """A raised sampling temperature while a detected loop is fresh.
+
+        Returns None (use the client's default) when no loop is being broken.
+        """
+        if st.loop_heat <= 0 or self.config.loop_temperature_boost <= 0:
+            return None
+        st.loop_heat -= 1
+        base = getattr(self.client, "temperature", self.config.temperature)
+        if not isinstance(base, (int, float)):
+            base = self.config.temperature
+        return round(min(1.0, float(base) + self.config.loop_temperature_boost), 3)
 
     def _emit(self, event: dict[str, Any]) -> None:
         """Send a structured lifecycle event to the optional on_event sink.

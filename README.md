@@ -13,33 +13,22 @@ pip install -e .
 
 Python 3.11+.
 
-## Run the CLI
+## Quick start
 
-Start any OpenAI-compatible server first:
+Start any OpenAI-compatible server, then run `squishy` in your repo:
 
 ```bash
-# LM Studio
-lms server start
-
-# vLLM
-vllm serve Qwen/Qwen2.5-Coder-7B-Instruct --port 1234
-
-# llama.cpp
-./llama-server -m model.gguf --port 1234 --host 0.0.0.0
+llama-server -m model.gguf -c 16384 --jinja      # or LM Studio, Ollama, vLLM
+squishy                                           # finds the server on its own
 ```
 
-Then:
+With no `--base-url`, squishy tries LM Studio's port first and then the usual
+llama.cpp, Ollama and vLLM ports, picks the served model, and reads the real
+context window from llama.cpp's `/props`. Be explicit when you need to:
 
 ```bash
-squishy --base-url http://localhost:1234/v1 --model local-model
-```
-
-Or via env vars:
-
-```bash
-export SQUISHY_BASE_URL=http://localhost:1234/v1
-export SQUISHY_MODEL=local-model
-squishy
+squishy --base-url http://localhost:8080/v1 --model my-model
+export SQUISHY_BASE_URL=http://localhost:8080/v1   # or via env / .env
 ```
 
 Usage modes:
@@ -50,17 +39,76 @@ squishy -m "create hello.py"     # one-shot (exit after)
 echo "read pyproject.toml" | squishy   # pipe mode
 ```
 
+In the REPL the bottom bar shows how full the context window is right now
+(`ctx ▰▰▱▱▱▱▱▱ 4.1K/16.4K 25%`). `/context` breaks that down (system prompt,
+task, step ledger, tool output) and `/compact` folds old steps immediately.
+`@path` attaches a file, `!cmd` runs a shell command yourself, Shift+Tab
+cycles the permission mode.
+
 Useful flags:
 
 ```
+--small                    preset for small models: minimal tools, 2048-token replies
+--tools PROFILE            standard | minimal | graph | shell
+--context fold|trim        history strategy (default fold, see below)
+--max-tokens N             reply token cap per turn
+--context-window N         override the detected window
 --timeout SECONDS          overall per-turn wall-clock timeout
 --request-timeout SECONDS  per-HTTP-request timeout (default 120)
---max-retries N            transient-failure retry budget (default 4)
 --sandbox                  wrap run_command in Docker
 --init                     build .squishy/index.json + graph.json before the REPL
---no-summaries             skip LLM summaries when indexing (docstrings only)
---index-concurrency N      parallel summary calls (default 4)
 ```
+
+## Small models: context and loops
+
+squishy is tuned for 1-8B models on a laptop or a CPU, where two things go
+wrong: the context window fills up, and the model starts repeating itself.
+
+**History is folded, not dropped.** Once the transcript passes 60% of the
+window, the oldest steps are folded into a short ledger the model reads as
+its own notes, one line per tool call with its outcome, down to 35%:
+
+```
+My earlier steps, folded to keep the context small ...
+1. read_file(calc.py) → read lines 1-80
+2. run_command(pytest -q) → exit 1: 2 failed, 3 passed
+3. edit_file(calc.py) → error: old_str not found in calc.py
+4. run_command(pytest -q) → exit 1: 2 failed, 3 passed (×2)
+Repeated already: run_command(pytest -q) ×3. Do not repeat these again unless something changed.
+```
+
+No LLM call is made (small models summarise badly and pay for it twice), and
+between folds the prompt prefix does not change, so llama.cpp and vLLM reuse
+their prompt cache instead of re-reading the whole history every turn.
+Follow-up requests you typed survive verbatim. `--context trim` restores the
+old keep-the-last-N-messages window.
+
+**Loops are named in the tool result.** The loop guard uses the same detectors
+as [agent-loop-bench](https://github.com/pearsonkyle/agent-loop-bench): an
+identical call with an identical result three times, near-identical
+arguments, an A→B→A→B cycle, or a stretch of steps that all repeat earlier
+ones. Each detector checks the *result* as well as the call, so a retry that
+succeeds, a test run again after an edit, or paging through a file is never
+flagged. When one fires:
+
+1. the tool result carries a `[loop]` notice naming the calls and saying what
+   to do instead (from the third warning on, it also says the model may stop
+   and report what is blocking it);
+2. the next two requests sample 0.4 hotter, because agent-loop-bench found
+   temperature, not repetition or presence penalties, gets small models out
+   of loops;
+3. after six warnings with no new step in between, the run stops and hands
+   control back instead of spending the rest of the budget.
+
+**Replies that repeat themselves are cut off.** If a streamed reply, its
+reasoning or a tool call's arguments becomes the same span over and over,
+the request is stopped right away, only the part before the repetition is
+kept, and the run continues.
+
+**Tool calls written as text still run.** Small models served without a
+matching tool-call parser often answer with `{"name": "read_file",
+"arguments": {...}}` or `<tool_call>...</tool_call>` as plain text. Those are
+parsed when the name is one of the offered tools.
 
 ## Repo index (`/init`)
 
@@ -107,20 +155,15 @@ offered a tool that can only answer "run /init first".
 
 ## Permission modes
 
-Four modes, cycle with **Shift+Tab** during a session:
+Three modes; Shift+Tab cycles the first two during a session:
 
 | Mode | Reads | Writes / Edits | Shell |
 |------|-------|----------------|-------|
-| `plan` *(default)* | auto | refused | read-only allowlist |
-| `edits` | auto | auto | prompt |
+| `edits` *(default)* | auto | auto | asks first |
 | `yolo` | auto | auto | auto |
-| `bench` | auto | auto | auto |
+| `bench` | auto | auto | auto, web tools removed (evaluation harnesses only) |
 
-`bench` mode is used by the SWE-bench harness. It excludes plan tools to
-reduce schema size, enables quality monitoring and stuck detection, and
-uses an action-biased prompt that pushes the agent to attempt fixes early.
-
-Set the starting mode with `--plan`, `--edits`, or `--yolo`.
+Start with `--edits` or `--yolo`.
 
 ## Python API
 

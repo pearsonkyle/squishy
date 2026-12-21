@@ -110,6 +110,9 @@ class Squishy:
     context_window: int = 0
     assumed_context_window: int = 32_768
     compaction_threshold: float = 0.7
+    context_strategy: str = "fold"
+    fold_high: float = 0.6
+    fold_low: float = 0.35
     max_tool_output_chars: int = 32_000
     auto_init: bool = False
     # Indexing knobs (latent — Config supports these but they were not
@@ -119,6 +122,11 @@ class Squishy:
     index_concurrency: int = 4
     # Nudge cap (latent — Config knob not previously exposed).
     max_system_nudges: int = 8
+    # Loop steering (see Config): raised temperature after a detected loop,
+    # and the warning streak at which a run that never leaves it is stopped.
+    loop_temperature_boost: float = 0.4
+    loop_heat_turns: int = 2
+    loop_abort_streak: int = 6
     # Session persistence (latent — same gap).
     session_dir: str = ""  # empty = let Config default to ~/.squishy/sessions
     save_sessions: bool = True

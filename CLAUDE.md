@@ -75,9 +75,10 @@ scolding it for making one. `tests/test_transcript_integrity.py` guards the
 regression. Loop-breaking now lives in the tools -- `read_file`'s span cache and
 `run_command`'s output-hash echo counter both answer inline.
 
-Only three things still inject, and each one is a case a tool result cannot
-reach: the empty-response retry, the post-compaction "your history was
-rewritten" notice, and the bench-mode refusal to end a run with an unchanged
+Only four things still inject, and each one is a case a tool result cannot
+reach: the empty-response retry, the degenerate-reply cut-off notice, the
+post-compaction "your history was rewritten" notice, and the bench-mode
+refusal to end a run with an unchanged
 tree. The last one qualifies precisely because there is no tool call to attach
 it to -- *not* calling a tool is the thing being answered. It is bench-only:
 `yolo` is unattended too, but a question there may legitimately end in prose,
@@ -85,13 +86,58 @@ and nagging the user to edit something would be the harness inventing a goal.
 Bounded by `max_turns` and nothing else; a count cap was tried in the
 reference harness and spent its three nudges by turn 21 of 50.
 
-The periodic no-edit-yet reminder used to be a fourth; it now rides on the
+The periodic no-edit-yet reminder used to be one more; it now rides on the
 tool result instead (see "Edit pressure lives in the tool result").
 
-### Context management (two layers)
+### Context management
 
-1. **`trim_history`** (in `context.py`): keeps `system + first_user + last N messages`. Semantically anchored messages (failed commands, successful edits, search hits) survive trimming.
-2. **`compact_messages`** (in `context.py`): at >70% context window usage, summarizes old messages via LLM call. First user message is always protected.
+1. **`fold_history`** (in `context.py`, default `context_strategy="fold"`): token-bounded.
+   Nothing changes until the transcript passes `fold_high` (60%) of the window;
+   then the oldest steps are folded into one assistant "ledger" message right
+   after the task (`LEDGER_MARKER`), down to `fold_low` (35%). One line per tool
+   call with its outcome, consecutive duplicates collapsed (`×3`), a
+   "Repeated already" line, follow-up user requests verbatim. Deterministic,
+   no LLM call. The hysteresis is the point: between folds the prompt prefix is
+   byte-stable, so llama.cpp/vLLM reuse their prompt cache -- on a CPU that is
+   seconds versus minutes per turn. `--context trim` keeps the old behaviour.
+2. **`trim_history`**: the old message-count window (`system + first_user + last N`),
+   still used under `context_strategy="trim"`. It dropped the middle silently:
+   at 32k it kept ten messages, so a small model forgot a command it ran five
+   calls ago and ran it again -- a loop the harness manufactured.
+3. **`compact_messages`**: LLM summary at >70% usage, the safety valve for a
+   single huge recent message. Rarely fires under fold.
+
+`/context` shows `context_breakdown()` and `/compact` calls `Agent.fold_now()`.
+The toolbar meter is `Display.stats.context_tokens` -- the size of the latest
+request, not the cumulative token count (which said nothing about fill).
+
+### Loop steering (`loopguard.py`, `degenerate.py`)
+
+`LoopGuard` ports agent-loop-bench's detectors to run online, one step at a
+time: `exact_repeat` (3), `near_repeat` (4, cosmetic arg differences),
+`cycle` (period 2-4, 3 rounds), `stagnation` (8 steps that all repeat earlier
+(call, result) pairs). Every detector keys on the result too, so retries that
+succeed, test re-runs after an edit and paging are never flagged. Harness
+commentary (`note`, timings) is excluded from the result hash in
+`pressure._outcome_text`, or the shell echo counter's note would make every
+repeat look new.
+
+A finding rides on the tool result as `[loop]` (it supersedes `[repeat]`), and
+from the third consecutive finding it gives explicit permission to stop and
+report -- trap tasks whose right answer is "this cannot be done" need that.
+The loop then samples the next `loop_heat_turns` requests at
+`temperature + loop_temperature_boost` (agent-loop-bench: temperature, not
+penalties, is what moves small models out of loops), and stops the run at
+`loop_abort_streak` consecutive findings with no novel step.
+
+`RepetitionWatch` runs on the stream (text, reasoning and tool-call args
+separately). When the tail becomes exactly periodic over a long span the
+client closes the stream, keeps the text before the repetition and reports
+`finish_reason="repetition"`; the loop records the kept text, injects a short
+"you were cut off" notice (no tool call to attach it to) and raises the
+temperature. The client also parses tool calls written as JSON text
+(`{"name": ..., "arguments": ...}`, `<tool_call>{...}</tool_call>`) when the
+name is in the offered schema, and reads llama.cpp's `reasoning_content`.
 
 ### Tool system
 

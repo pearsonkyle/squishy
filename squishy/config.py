@@ -62,7 +62,23 @@ class Config:
     assumed_context_window: int = 32_768
     max_tool_output_chars: int = 32_000
     compaction_threshold: float = 0.7
+    # How history is bounded. "fold" (default): once the transcript passes
+    # `fold_high` of the window, the oldest steps are folded into a one-line-
+    # per-step ledger until it is under `fold_low`; the prefix is stable
+    # between folds, so the server's prompt cache survives. "trim": the older
+    # message-count window (keep the last N messages, drop the rest silently).
+    context_strategy: str = "fold"
+    fold_high: float = 0.6
+    fold_low: float = 0.35
     max_system_nudges: int = 8  # cap total nudges to avoid flooding context
+    # Loop steering. When the loop guard sees a loop, the next
+    # `loop_heat_turns` completions sample at `temperature + loop_temperature_boost`
+    # (capped at 1.0): agent-loop-bench measured temperature, not repetition or
+    # presence penalties, as what moves a small model out of a loop. A model
+    # still looping after `loop_abort_streak` consecutive warnings is stopped.
+    loop_temperature_boost: float = 0.4
+    loop_heat_turns: int = 2
+    loop_abort_streak: int = 6
     # Session persistence.
     session_dir: str = field(
         default_factory=lambda: os.environ.get(
@@ -73,6 +89,10 @@ class Config:
     save_sessions: bool = True
 
     def __post_init__(self) -> None:
+        if self.context_strategy not in ("fold", "trim"):
+            raise ValueError(
+                f"context_strategy must be 'fold' or 'trim', got {self.context_strategy!r}"
+            )
         from squishy.tool_restrictions import TOOL_PROFILES
         if self.tool_profile not in TOOL_PROFILES:
             raise ValueError(
