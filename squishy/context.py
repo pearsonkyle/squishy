@@ -170,9 +170,10 @@ _GRAPH_LINE = (
 _INTEGRITY_LINES = (
     "- Never change a program or test just to make it report success. If "
     "something outside your control fails (a service is down, an input is "
-    "missing), say so and stop.\n"
-    "- If an error says to try again, retry the same command a couple of "
-    "times before giving up.\n"
+    "missing), say so and stop. Never create a missing input file or make up "
+    "a value the task asked you to read.\n"
+    "- If an error says to try again, retry the same command a few times "
+    "before giving up.\n"
 )
 
 
@@ -474,6 +475,9 @@ def snip_old_tool_results(
                 "— content unchanged on disk]"
             )
             m["content"] = stub
+            # The content is gone, so the read guard must stop counting it as
+            # something the model can still see (`_forget_invisible_reads`).
+            m.pop("_squishy_read_path", None)
             continue
 
         if i >= cutoff:
@@ -747,8 +751,13 @@ def fold_history(
     collapsed, follow-up user requests kept verbatim. It is deterministic --
     no LLM call, which a small model does badly and pays for twice.
     """
-    snip_old_tool_results(messages)
+    # Below the mark nothing changes, not even old read results: stubbing them
+    # took file contents a small model still needed (it re-read them, drew
+    # `[repeat]`, and gave up) and rewrote the cached prefix every turn.
     if estimate_message_tokens(messages) <= high_tokens:
+        return messages
+    snip_old_tool_results(messages)
+    if estimate_message_tokens(messages) <= low_tokens:
         return messages
 
     system = [m for m in messages if m.get("role") == "system"]

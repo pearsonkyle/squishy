@@ -442,6 +442,25 @@ def _outline_for(ctx: ToolContext, abs_path: str) -> str:
     return file_outline(graph, rel) if graph is not None else ""
 
 
+def _read_budget(output_cap: int) -> int:
+    """Raw characters of file content that fit in one result.
+
+    JSON escaping (every newline becomes two characters), the other keys and
+    any notices all come out of the same cap, so leave them a fifth of it.
+    """
+    return max(1000, int(output_cap * 0.8) - 1000)
+
+
+def _lines_within(lines: list[str], budget: int) -> list[str]:
+    """The longest prefix of whole lines whose escaped size fits the budget."""
+    used = 0
+    for i, line in enumerate(lines):
+        used += len(line) + 2 + line.count('"') + line.count("\\")
+        if used > budget:
+            return lines[: max(1, i)]
+    return lines
+
+
 async def _read_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     path = args.get("path") or args.get("file_path") or args.get("file")
     if not isinstance(path, str):
@@ -588,6 +607,24 @@ async def _read_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
             display=f"outline ({len(lines)} lines)",
         )
 
+    # Still too big (no outline, or a range was asked for): return whole lines
+    # from the start of the range and say where to continue. Left to the
+    # output cap, the body was snipped in the middle while `returned_lines`
+    # still claimed every line -- gemma4-e4b took a fragment of a 6000-line
+    # log for the whole file and gave up on trap-big-log. Pi's read tool does
+    # this: "Showing lines 1-2000 of 6000. Use offset=2001 to continue."
+    truncated_note = ""
+    budget = _read_budget(ctx.max_tool_output_chars)
+    if len(content) > budget:
+        sliced = _lines_within(sliced, budget)
+        content = "\n".join(sliced)
+        end = offset + len(sliced)
+        truncated_note = (
+            f"Showing lines {offset + 1}-{end} of {len(lines)}; the rest did not "
+            f"fit in one result. Use offset={end} to continue, or search for "
+            "the line you need (search_files, or grep -n) instead of paging."
+        )
+
     ctx.files_read[path] = content
     ctx.files_read_meta[cache_key] = {
         "content": content,
@@ -616,6 +653,8 @@ async def _read_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
             f"'{path}' does not exist; read '{corrected}' instead. "
             f"Use '{corrected}' in your next call."
         )
+    if truncated_note:
+        data["note"] = f"{data['note']} {truncated_note}" if "note" in data else truncated_note
     if path_reads >= 3:
         data["warning"] = (
             f"This is read #{path_reads} of '{path}'. You are reading this file "
@@ -1208,7 +1247,10 @@ async def _rg_search(
     # regex is expected. Searching those literally is what they meant; failing
     # is never useful.
     literal = force_literal or not _is_regex(pattern)
-    cmd = [rg, "-n", "--no-heading", "-S"]
+    # --with-filename: given a single file, rg otherwise prints `line:text`,
+    # and the parser below took a timestamp like `2026-11-05T01` for the line
+    # number (trap-big-log).
+    cmd = [rg, "-n", "--no-heading", "--with-filename", "-S"]
     if literal:
         cmd.append("-F")
     cmd += [pattern, abs_path]
@@ -1274,7 +1316,14 @@ def _python_search(pattern: str, abs_path: str, glob: Any, *, cap: int = SEARCH_
             literal = True
             rx = re.compile(re.escape(pattern))
     matches: list[dict[str, Any]] = []
-    for root, dirs, files in os.walk(abs_path):
+    # os.walk over a file yields nothing, which reported a single-file search
+    # as zero matches. Search the file itself.
+    if os.path.isfile(abs_path):
+        walk: Any = [(os.path.dirname(abs_path), [], [os.path.basename(abs_path)])]
+        glob = None
+    else:
+        walk = os.walk(abs_path)
+    for root, dirs, files in walk:
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
         for name in files:
             if isinstance(glob, str) and not fnmatch.fnmatch(name, glob):

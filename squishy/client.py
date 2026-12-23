@@ -97,6 +97,44 @@ OnTextFn = Callable[[str], Awaitable[None] | None]
 OnRetryFn = Callable[[int, int, BaseException], None]
  
  
+# Fields squishy sets itself on every request. A raw extra_body that forced
+# one would win silently -- a forced temperature, for one, would switch off
+# the loop-escape boost -- so it is refused with the flag to use instead.
+RESERVED_BODY_KEYS = {
+    "model": "--model",
+    "messages": None,
+    "tools": "--tools",
+    "tool_choice": None,
+    "temperature": "--temperature",
+    "max_tokens": "--max-tokens",
+    "max_completion_tokens": "--max-tokens",
+    "stream": None,
+    "stream_options": None,
+}
+
+
+def validate_sampling(
+    top_p: float | None,
+    top_k: int | None,
+    min_p: float | None,
+    extra_body: dict[str, Any],
+) -> None:
+    """Raise ValueError on a sampling setting no server would accept."""
+    if top_p is not None and not 0.0 < top_p <= 1.0:
+        raise ValueError(f"top_p must be in (0, 1], got {top_p}")
+    if top_k is not None and top_k < 0:
+        raise ValueError(f"top_k must be 0 or more, got {top_k}")
+    if min_p is not None and not 0.0 <= min_p <= 1.0:
+        raise ValueError(f"min_p must be in [0, 1], got {min_p}")
+    if not isinstance(extra_body, dict):
+        raise ValueError("extra_body must be a JSON object")
+    for key in extra_body:
+        if key in RESERVED_BODY_KEYS:
+            flag = RESERVED_BODY_KEYS[key]
+            fix = f"; use {flag}" if flag else ""
+            raise ValueError(f"extra_body may not set {key!r}: squishy sets it itself{fix}")
+
+
 @dataclass
 class Client:
     base_url: str
@@ -108,6 +146,13 @@ class Client:
     max_retries: int = 8
     context_window: int = 0  # discovered from endpoint; 0 = unknown (no % display)
     thinking: bool = False
+    # Sampling beyond temperature. `None` sends nothing and leaves the server's
+    # default; top_k and min_p are not OpenAI fields, so they travel in
+    # extra_body, which llama.cpp, vLLM and Ollama all read.
+    top_p: float | None = None
+    top_k: int | None = None
+    min_p: float | None = None
+    extra_body: dict[str, Any] = field(default_factory=dict)
     """Our own retry count. The underlying SDK retries are disabled to avoid double-counting."""
 
     # Number of retries consumed by the most recent `complete()` call.
@@ -119,6 +164,7 @@ class Client:
     _client: AsyncOpenAI = field(init=False, repr=False)
  
     def __post_init__(self) -> None:
+        validate_sampling(self.top_p, self.top_k, self.min_p, self.extra_body)
         self._client = AsyncOpenAI(
             base_url=self.base_url,
             api_key=self.api_key,
@@ -329,11 +375,28 @@ class Client:
             kwargs["max_completion_tokens"] = self.max_tokens
         else:
             kwargs["max_tokens"] = self.max_tokens
+        if self.top_p is not None:
+            kwargs["top_p"] = self.top_p
+        extra = self._extra_body()
+        if extra:
+            kwargs["extra_body"] = extra
+        return kwargs
+
+    def _extra_body(self) -> dict[str, Any]:
+        extra: dict[str, Any] = {}
+        if self.top_k is not None:
+            extra["top_k"] = self.top_k
+        if self.min_p is not None:
+            extra["min_p"] = self.min_p
+        for key, value in self.extra_body.items():
+            extra[key] = dict(value) if isinstance(value, dict) else value
         if self.thinking:
             # Enable Qwen3 thinking mode — the model uses the `reasoning` field
             # for chain-of-thought, which improves tool-call formatting.
-            kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": True}}
-        return kwargs
+            kwargs = dict(extra.get("chat_template_kwargs") or {})
+            kwargs["enable_thinking"] = True
+            extra["chat_template_kwargs"] = kwargs
+        return extra
 
     async def _complete_sync(
         self, messages: list[dict[str, Any]], tools: list[dict[str, Any]],

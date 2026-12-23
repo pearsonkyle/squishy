@@ -155,3 +155,29 @@ def test_a_repo_with_a_graph_stays_quiet(tmp_path) -> None:
     d.console = Console(file=io.StringIO(), width=120, force_terminal=False)
     Agent(cfg, FakeClient(script=[]), d)  # type: ignore[arg-type]
     assert "no code graph yet" not in d.console.file.getvalue()
+
+
+async def test_explore_follows_an_edit_made_during_the_session(sample_repo: Path) -> None:
+    """The graph was loaded once and only reloaded when /init rewrote it.
+
+    After the agent's own edit, `explore` showed the old source at the old
+    line numbers, and `edit_file`'s symbol hint pointed at spans that had moved.
+    """
+    import os
+
+    build_repo_graph(sample_repo)
+    ctx = _ctx(sample_repo)
+    first = await dispatch("explore", {"query": "slugify"}, ctx)
+    assert "renamed_marker" not in first.data["result"]
+
+    utils = sample_repo / "demo" / "utils.py"
+    src = utils.read_text(encoding="utf-8")
+    utils.write_text(
+        "# a\n# b\n# c\n" + src.replace("def slugify", "def slugify_renamed_marker", 1),
+        encoding="utf-8",
+    )
+    st = utils.stat()
+    os.utime(utils, (st.st_atime, st.st_mtime + 5))
+
+    second = await dispatch("explore", {"query": "slugify"}, ctx)
+    assert "renamed_marker" in second.data["result"]

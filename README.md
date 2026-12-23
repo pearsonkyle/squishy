@@ -52,11 +52,21 @@ Useful flags:
 --tools PROFILE            standard | minimal | graph | shell
 --context fold|trim        history strategy (default fold, see below)
 --max-tokens N             reply token cap per turn
+--temperature T            sampling temperature (default 0.3)
+--top-p P / --top-k K / --min-p P   sampling cutoffs; unset leaves the server default
+--extra-body JSON          extra request fields, e.g. '{"chat_template_kwargs": {"enable_thinking": false}}'
 --context-window N         override the detected window
 --timeout SECONDS          overall per-turn wall-clock timeout
 --request-timeout SECONDS  per-HTTP-request timeout (default 120)
 --sandbox                  wrap run_command in Docker
 --init                     build .squishy/index.json + graph.json before the REPL
+```
+
+Use the sampling the model card recommends. For Gemma 4:
+
+```bash
+squishy --temperature 1.0 --top-p 0.95 --top-k 64 \
+  --extra-body '{"chat_template_kwargs": {"enable_thinking": false}}'
 ```
 
 ## Small models: context and loops

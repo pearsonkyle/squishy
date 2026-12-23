@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 PermissionMode = Literal["edits", "yolo", "bench"]
 MODES: tuple[PermissionMode, ...] = ("edits", "yolo", "bench")
@@ -46,6 +46,12 @@ class Config:
     )
     use_sandbox: bool = False
     thinking: bool = False
+    # Sampling beyond temperature; None leaves the server default. See
+    # `client.validate_sampling` for the ranges and the reserved keys.
+    top_p: float | None = None
+    top_k: int | None = None
+    min_p: float | None = None
+    extra_body: dict[str, Any] = field(default_factory=dict)
     index_concurrency: int = 4
     max_tokens_per_index: int = 100_000
     auto_init: bool = False
@@ -93,6 +99,8 @@ class Config:
             raise ValueError(
                 f"context_strategy must be 'fold' or 'trim', got {self.context_strategy!r}"
             )
+        from squishy.client import validate_sampling
+        validate_sampling(self.top_p, self.top_k, self.min_p, self.extra_body)
         from squishy.tool_restrictions import TOOL_PROFILES
         if self.tool_profile not in TOOL_PROFILES:
             raise ValueError(

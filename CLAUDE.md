@@ -86,6 +86,12 @@ and nagging the user to edit something would be the harness inventing a goal.
 Bounded by `max_turns` and nothing else; a count cap was tried in the
 reference harness and spent its three nudges by turn 21 of 50.
 
+Tried and removed: a nudge for unattended runs that ended by announcing a
+step ("Next, I would retry...") without taking it. On Gemma 4 E4B at Pi's
+matched settings it fired in 13 of 48 attempts and turned none of the 11
+failures into a pass, while raising mean turns from 5.6 to 6.4. The model's
+announced step was usually one it could not carry out well anyway.
+
 The periodic no-edit-yet reminder used to be one more; it now rides on the
 tool result instead (see "Edit pressure lives in the tool result").
 
@@ -100,6 +106,12 @@ tool result instead (see "Edit pressure lives in the tool result").
    no LLM call. The hysteresis is the point: between folds the prompt prefix is
    byte-stable, so llama.cpp/vLLM reuse their prompt cache -- on a CPU that is
    seconds versus minutes per turn. `--context trim` keeps the old behaviour.
+   Below `fold_high` *nothing* is rewritten, not even old `read_file` results:
+   `snip_old_tool_results` used to run on every turn and stubbed reads four
+   messages back as "result elided to save context" in a 2k-token transcript.
+   Gemma 4 E4B re-read the files, drew `[repeat]`, and gave up on
+   trap-twelve-files. A stubbed read also drops `_squishy_read_path`, so the
+   read guard stops treating it as visible.
 2. **`trim_history`**: the old message-count window (`system + first_user + last N`),
    still used under `context_strategy="trim"`. It dropped the middle silently:
    at 32k it kept ten messages, so a small model forgot a command it ran five
@@ -160,6 +172,17 @@ schema only -- it adds no refusal path, and `tool_aliases.py` maps foreign tool
 vocabularies (bash, str_replace, file_path) onto the canonical names, so a model
 trained on another harness is never penalized.
 
+### Sampling
+
+`temperature`, `top_p`, `top_k`, `min_p` and `extra_body` (mirrored in
+`Config`, `api.Squishy` and the CLI). `top_k`/`min_p` travel in `extra_body`.
+`client.validate_sampling` refuses an `extra_body` that sets a field squishy
+controls (`temperature`, `max_tokens`, `messages`, ...): a forced temperature
+would silently disable the loop-escape boost. To compare with another harness
+on agent-loop-bench, match its published `sampling` block exactly -- the first
+Gemma comparison ran squishy at 0.3 with thinking on against Pi at 1.0 with
+thinking off, which made the two runs incomparable.
+
 ### Config duality: `api.py` vs `config.py`
 
 `Squishy` dataclass in `api.py` has its own defaults that must stay aligned with `Config` in `config.py`. `Squishy._make_config()` copies fields to `Config` -- if you change a default in one, update the other.
@@ -190,6 +213,15 @@ index answers *where does this live*; the graph answers *who calls this* and
   `impact_of` and `repo_map` are excluded on purpose -- a narrow profile
   exists to be narrow. `minimal` is deliberately *not* widened with `explore`,
   or the two profiles stop being comparable in the A/B this repo runs.
+- `graph_for` rebuilds the graph in memory (never on disk) when a covered
+  file's mtime is newer than the graph. Without it, after the agent's own
+  edit `explore` showed the old source at the old line numbers and
+  `edit_file`'s symbol hint pointed at spans that had moved. A full rebuild
+  is ~2 s for squishy's 149 files; new files wait for `/init`.
+- A multi-word query matches the joined name (`loop temperature` ->
+  `_loop_temperature`, `admin service` -> `AdminService`), then any name that
+  contains every word. Gemma 4 E4B was told "no symbols match" with the right
+  name listed as closest and never made the second call.
 - A miss returns the nearest names from the graph (`difflib`), not "try a
   shorter substring" -- advice the model cannot act on without another round
   trip, which on qiskit-terra-5662 produced the same failing query three times.
@@ -264,6 +296,15 @@ working directory" -- the harness refusing the action it had just demanded.
 scratch dir; everything else still has to stay in the repo. Both
 `tempfile.gettempdir()` and a literal `/tmp` count, because they are the same
 directory in every bench container and different ones on macOS.
+
+A read that does not fit the output cap returns the longest prefix of whole
+lines that does, with `returned_lines` set to match and a note naming the
+range shown and the `offset` to continue from (Pi's read tool does the same).
+Left to `_short_json` the body was snipped in the middle while
+`returned_lines` still claimed every line, and Gemma 4 E4B took a fragment of
+a 6000-line log for the whole file. `search_files` passes `--with-filename`
+to ripgrep: given one file, rg dropped the name and the parser read a
+timestamp as the line number.
 
 `read_file` returns an outline instead of a body only when the body exceeds
 the run's output cap and the graph covers the file. Measured, after shipping
