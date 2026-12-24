@@ -9,7 +9,7 @@ delete it. Exit status: 0 committed (and the check passed), 1 check failed,
 
 A worktree separates the files, it is NOT a sandbox: the agent runs shell
 commands, and --check runs the code it wrote, with your permissions. Use
---sandbox (both run in Docker without network) or a disposable machine for
+--sandbox (both run isolated, without network) or a disposable machine for
 tasks or repositories you do not trust. Git hooks are skipped for the commit.
 """
 
@@ -27,6 +27,8 @@ from pathlib import Path
 from typing import Protocol
 
 from squishy.api import Squishy
+from squishy.errors import SandboxUnavailable
+from squishy.sandbox import command_argv, detect_backend
 
 
 class WorkerError(Exception):
@@ -62,13 +64,11 @@ def _git_ok(cwd: Path, *args: str) -> str:
 
 
 def check_command(check: str, tree: Path, sandbox_image: str | None) -> list[str]:
-    """The argv that runs ``check``: on this machine, or in Docker without network."""
-    shell = ["sh", "-c", check]
+    """The argv that runs ``check``: on this machine, or in the sandbox."""
     if sandbox_image is None:
-        return shell
-    mount = f"{tree}:/work"
-    return ["docker", "run", "--rm", "--network=none", "-v", mount, "-w", "/work",
-            sandbox_image, *shell]
+        return ["sh", "-c", check]
+    backend = detect_backend(sandbox_image)
+    return command_argv(backend, check, tree, tree, sandbox_image)
 
 
 def _validate(repo: Path, task: str, branch: str) -> None:
@@ -149,17 +149,19 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--base", default="HEAD")
     parser.add_argument("--max-turns", type=int, default=30)
     parser.add_argument("--timeout", type=float, default=1800)
-    parser.add_argument("--sandbox", action="store_true", help="run shell commands in Docker")
+    parser.add_argument("--sandbox", action="store_true", help="isolate shell commands and the check")
     return parser.parse_args(argv)
 
 
 async def main(argv: list[str] | None = None) -> int:
     args = _parse(argv)
-    if args.sandbox and shutil.which("docker") is None:
-        print("error: --sandbox needs Docker, which was not found", file=sys.stderr)
-        return 2
     # Model and endpoint come from SQUISHY_MODEL and SQUISHY_BASE_URL.
-    async with Squishy(max_turns=args.max_turns, use_sandbox=args.sandbox) as squishy:
+    try:
+        agent = Squishy(max_turns=args.max_turns, use_sandbox=args.sandbox)
+    except SandboxUnavailable as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    async with agent as squishy:
 
         async def run_agent(task: str, cwd: str) -> AgentResult:
             return await squishy.run(task, working_dir=cwd, timeout=args.timeout)

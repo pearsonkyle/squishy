@@ -685,6 +685,7 @@ async def _write_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         os.makedirs(os.path.dirname(abs_path) or ".", exist_ok=True)
         with open(abs_path, "w", encoding="utf-8") as f:
             f.write(content)
+        ctx.scratch_files.add(abs_path)
         return ToolResult(
             True,
             data={"path": path, "bytes": len(content.encode()), "scratch": True},
@@ -1499,7 +1500,14 @@ DIFF_CAP = 4000
 async def _show_diff(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     """Show git diff for a file or the entire workspace."""
     path = args.get("path")
-    cmd = ["git", "diff"]
+    # A sandboxed command can create a repository whose config names programs,
+    # and this git runs on the host.
+    if ctx.use_sandbox and not ctx.had_git:
+        return ToolResult(False, error="the working directory is not a git repository")
+    cmd = [
+        "git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+        "diff", "--no-ext-diff", "--no-textconv",
+    ]
     if isinstance(path, str) and path.strip():
         abs_path, err = _safe_resolve(path, ctx.working_dir)
         if err:

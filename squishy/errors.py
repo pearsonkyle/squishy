@@ -35,5 +35,9 @@ class AgentCancelled(SquishyError):
     partial_result: object | None = None
 
 
+class SandboxUnavailable(SquishyError):
+    """A sandbox was asked for and no backend can provide one."""
+
+
 class BenchError(SquishyError):
     """Benchmark harness setup/execution error."""

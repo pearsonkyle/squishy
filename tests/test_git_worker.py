@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from squishy import sandbox
+
 _PATH = Path(__file__).resolve().parents[1] / "examples" / "git_worker.py"
 _SPEC = importlib.util.spec_from_file_location("git_worker", _PATH)
 git_worker = importlib.util.module_from_spec(_SPEC)
@@ -155,16 +157,18 @@ async def test_work_lands_on_the_branch_if_the_agent_switched(repo: Path) -> Non
     assert _git(repo, "show", "agent/s:app.py") == "VALUE = 7"
 
 
-def test_the_check_runs_in_docker_when_sandboxed(tmp_path: Path) -> None:
+def test_the_check_runs_in_the_sandbox(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(sandbox, "_probe", lambda name: name == "docker")
     command = git_worker.check_command("pytest -q", tmp_path, "python:3.11-slim")
     assert command[:2] == ["docker", "run"] and "--network=none" in command
     assert command[-3:] == ["sh", "-c", "pytest -q"]
     assert git_worker.check_command("pytest -q", tmp_path, None) == ["sh", "-c", "pytest -q"]
 
 
-async def test_sandbox_without_docker_is_refused(repo: Path, monkeypatch, capsys) -> None:
-    """squishy itself would fall back to running commands on the host."""
-    monkeypatch.setattr(git_worker.shutil, "which", lambda name: None)
+async def test_sandbox_without_a_backend_is_refused(
+    repo: Path, monkeypatch, capsys
+) -> None:
+    monkeypatch.setattr(sandbox, "_probe", lambda name: False)
     code = await git_worker.main([str(repo), "t", "--branch", "agent/d", "--sandbox"])
     assert code == 2
-    assert "Docker" in capsys.readouterr().err
+    assert "bubblewrap" in capsys.readouterr().err

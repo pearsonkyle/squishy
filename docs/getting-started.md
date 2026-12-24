@@ -30,7 +30,8 @@ pytest -q
 ```
 
 Optional: [ripgrep](https://github.com/BurntSushi/ripgrep) for faster search,
-and Docker for `--sandbox`.
+and [bubblewrap](https://github.com/containers/bubblewrap) (Linux), Docker or
+Podman for `--sandbox`.
 
 ## Start a model server
 
@@ -74,8 +75,23 @@ needs `--yolo`, which runs everything without asking.
 
 > **`--yolo` is not sandboxed.** Commands run with your permissions. Use it in
 > a repository under git, and use `--sandbox` or a disposable machine for code
-> you do not trust. `--sandbox` needs Docker: **without Docker, commands run
-> directly on your machine.**
+> you do not trust.
+
+### Sandbox
+
+`--sandbox` isolates shell commands with the first of these that works:
+bubblewrap, Docker, Podman. **If none does, squishy exits with an error**; it
+never falls back to running on your machine. On Debian or Ubuntu:
+`sudo apt install bubblewrap`. On macOS, use Docker or Podman.
+
+A sandboxed command has no network, can write only to the working directory
+(`.git` is read-only, so it cannot commit), and sees `/tmp` scripts that squishy
+wrote but not files that earlier commands left in `/tmp`. With bubblewrap it
+uses the tools installed under `/usr`; with Docker or Podman it uses the image
+(`SQUISHY_SANDBOX_IMAGE`, default `python:3.11-slim`), and setting your own
+image rules bubblewrap out. Toolchains under your home directory (pyenv, nvm,
+conda) are not visible to bubblewrap. The sandbox covers shell commands only,
+not MCP servers.
 
 In the REPL:
 
@@ -162,9 +178,9 @@ worktree is cut from the last commit, so uncommitted changes are not included.
 If the run stops with an error, nothing is kept.
 
 A worktree is **not** a sandbox. With `--sandbox` the agent's shell commands
-and your `--check` both run in Docker (`python:3.11-slim`, no network), and the
-worker refuses to start if Docker is missing. That image has no extra packages,
-so the check must work with what is in it.
+and your `--check` both run in the [sandbox](#sandbox), and the worker refuses
+to start if none is available. The check must work with the tools the sandbox
+has.
 
 To run it from CI or a queue, call the script (or import `run_worker`) on a
 machine that can reach your model server, then push the branch and open a pull

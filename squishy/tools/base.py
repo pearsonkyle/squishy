@@ -2,6 +2,7 @@
  
 from __future__ import annotations
  
+import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -22,7 +23,11 @@ class ToolContext:
     # naming a tool in their advice (see `tool_restrictions.profile_shows`).
     tool_profile: str = "standard"
     sandbox_image: str = "python:3.11-slim"
-    use_sandbox: bool = True
+    use_sandbox: bool = False
+    # Files under the scratch dir written by write_file, mounted into the sandbox.
+    scratch_files: set[str] = field(default_factory=set)
+    # Whether the working directory was a git repository before the agent ran.
+    had_git: bool = field(init=False, default=False)
     notes: dict[str, str] = field(default_factory=dict)
     # Keys in `notes` seeded by the harness (e.g. FAIL_TO_PASS metadata) that
     # the model's save_note must not evict or overwrite.
@@ -86,6 +91,9 @@ class ToolContext:
     last_loop_note: str = ""
  
  
+    def __post_init__(self) -> None:
+        self.had_git = os.path.exists(os.path.join(self.working_dir, ".git"))
+
 @dataclass
 class ToolResult:
     success: bool
