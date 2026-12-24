@@ -831,6 +831,17 @@ async def _edit_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
             ),
         )
 
+    # Reported as a success, this told the model it had fixed something and
+    # counted as a source edit, which silenced the no-edit notices.
+    if old_str == new_str:
+        return ToolResult(
+            False,
+            error=(
+                "new_str is identical to old_str, so nothing would change. Put "
+                "the corrected text in new_str, or move on if the file is right."
+            ),
+        )
+
     abs_path, err, _scratch = _resolve_writable(path, ctx.working_dir)
     if err:
         return ToolResult(False, error=err)

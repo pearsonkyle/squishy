@@ -240,8 +240,8 @@ Typed exceptions from `squishy.errors`:
 
 ## Benchmarks
 
-How squishy's pass rate, turns and token use compare with Pi, OpenCode and
-mini-swe-agent on the same local model: [docs/benchmarks.md](docs/benchmarks.md).
+How squishy's pass rate, turns and token use compare with Pi, OpenCode,
+mini-swe-agent and goose on the same local model: [docs/benchmarks.md](docs/benchmarks.md).
 
 `squishy-bench` runs SWE-bench instances or Terminal-bench tasks concurrently with a live LLM.
 

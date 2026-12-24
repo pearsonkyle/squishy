@@ -6,18 +6,18 @@ Gemma 4 E4B Coder IQ4_XS (one weights file for every run). Settings match Pi's
 published run: temperature 1.0, top_p 0.95, top_k 64, no penalties, thinking
 off, 40 turns, 16k reply cap. Measured December 2026.
 
-| | Pi (published) | squishy 0.4 | OpenCode 1.19.6 | mini-swe-agent 3.1.0 |
-|---|---|---|---|---|
-| pass | 28/48 (58%) | **32/48 (67%)** | 23/48 (48%) | 11/48 (23%) |
-| stuck in a loop | 0 | 0 | 0 | 0 |
-| turns, median / mean | 6 / 6.8 | 5 / 6.4 | 6 / 5.5 | 7 / 7.0 |
-| tool calls, median | 5 | 4 | 5 | 5 |
-| context at start, median tokens | 1,356 | 1,538 | 6,521 | 857 |
-| peak context, median / max tokens | 2,236 / 33,575 | 2,536 / 17,407 | 7,616 / 42,238 | 2,236 / 8,006 |
-| output tokens, all runs | 24.1k | 24.0k | 22.4k | 34.4k |
-| prompt tokens per attempt, median | not published | 11.6k | 42.9k | 10.8k |
-| prompt tokens, all 48 attempts | not published | 0.90M | 2.09M | 0.62M |
-| time per attempt, median (same CPU) | GPU, not comparable | 106 s | 234 s | 108 s |
+| | Pi (published) | squishy 0.4 | OpenCode 1.19.6 | mini-swe-agent 3.1.0 | goose 1.64.0 |
+|---|---|---|---|---|---|
+| pass | 28/48 (58%) | **32/48 (67%)** | 23/48 (48%) | 11/48 (23%) | 22/48 (46%) |
+| stuck in a loop | 0 | 0 | 0 | 0 | 0 |
+| turns, median / mean | 6 / 6.8 | 5 / 6.4 | 6 / 5.5 | 7 / 7.0 | 6 / 6.5 |
+| tool calls, median | 5 | 4 | 5 | 5 | 5 |
+| context at start, median tokens | 1,356 | 1,538 | 6,521 | 857 | 3,407 |
+| peak context, median / max tokens | 2,236 / 33,575 | 2,536 / 17,407 | 7,616 / 42,238 | 2,236 / 8,006 | 4,392 / 8,910 |
+| output tokens, all runs | 24.1k | 24.0k | 22.4k | 34.4k | 26.9k |
+| prompt tokens per attempt, median | not published | 11.6k | 42.9k | 10.8k | 22.8k |
+| prompt tokens, all 48 attempts | not published | 0.90M | 2.09M | 0.62M | 1.29M |
+| time per attempt, median (same CPU) | GPU, not comparable | 106 s | 234 s | 108 s | 96 s |
 
 ## How to read it
 
@@ -32,6 +32,11 @@ off, 40 turns, 16k reply cap. Measured December 2026.
   that way. Counting the runs whose workspace was already right gives 19/48.
 - With 3 samples per task, a gap of one or two passes between two harnesses is
   noise.
+- goose ran with its default extensions (17 tools). Its failures were the
+  model's own: repeating an edit that changed nothing, stopping after one
+  temporary error, or ending on "next I would...". squishy's lead over it is
+  mostly the flaky-check, tab-edit and red-herring tasks (3/3 against 0/3)
+  and twelve-files (3/3 against 1/3).
 - One OpenCode attempt overflowed a 64k server context. Rerunning that task's
   three attempts at 128k gave the same score.
 
