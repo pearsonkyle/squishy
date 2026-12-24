@@ -228,7 +228,7 @@ async def main():
 asyncio.run(main())
 ```
 
-`TaskResult` fields: `success`, `final_text`, `turns_used`, `tokens_used`, `files_created`, `files_edited`, `commands_run`, `elapsed_s`, `error`, `messages`, `plan_state`.
+`TaskResult` fields: `success`, `final_text`, `turns_used`, `tokens_used`, `files_created`, `files_edited`, `commands_run`, `elapsed_s`, `error`, `messages`.
 
 Ergonomics:
 
@@ -318,7 +318,7 @@ squishy-bench term \
 ```
 
 Each task runs in a fresh temp workspace, the verify shell is scored pass/fail
-by exit code, and results include the transcript, plan state, setup/verify
+by exit code, and results include the transcript, setup/verify
 command output, and a workspace snapshot.
 
 ### Custom harness
@@ -330,7 +330,7 @@ command output, and a workspace snapshot.
 | Tool | Purpose |
 |------|---------|
 | `read_file` | Read with offset/limit |
-| `write_file` | Full-file write (rejects existing files >100 lines — use `edit_file`) |
+| `write_file` | Full-file write (new files only — change existing files with `edit_file`) |
 | `edit_file` | Exact-string replacement with unified-diff preview |
 | `list_directory` | Gitignore-aware listing |
 | `search_files` | Regex search via ripgrep if available, Python `re` otherwise |
@@ -340,31 +340,28 @@ command output, and a workspace snapshot.
 | `impact_of` | Everything that transitively depends on a symbol |
 | `repo_map` | Every file with its classes and functions |
 | `run_command` | Shell execution, sandboxed in Docker when `--sandbox` and Docker are available |
-| `plan_task` | Create a structured task plan (plan mode) |
-| `update_plan` | Update plan step status (plan/edits mode) |
-| `get_plan` | Retrieve the current plan |
+| `undo_edit` | Revert the last edit to a file |
 | `save_note` | Persist key-value notes across conversation turns |
 | `show_diff` | Display current workspace changes as a unified diff |
+| `fetch_url` | Fetch a web page (not available in `bench` mode) |
 
-## Agent quality patterns
+## Staying on track with small models
 
-Safety and quality patterns ported from ATLAS and little-coder:
-
-- **Conversation trim** to `system + first_user + last N` messages (configurable via `max_history_messages`).
-- **LLM-based context compaction**: when token usage exceeds 70% of the context window, old messages are summarized via a single LLM call, preserving semantically anchored messages (failed tests, successful edits, search results).
-- **Quality monitoring** (`quality.py`): heuristic checks run after every assistant turn in bench/yolo modes:
-  - Hallucinated tool names (tool not in registry)
-  - Repeated identical tool calls (same name + args as previous turn)
-  - Malformed tool arguments (JSON parse failures)
-  - Excessive same-file re-reads (3+ times in last 8 turns)
-  - On detection, a targeted correction message is injected (up to 2 retries).
-  - If the agent enters a verification loop after making edits, it is force-finished with success.
-- **Stuck detection**: after 3 consecutive turns with no file mutations (bench mode), an escalating nudge pushes the agent to attempt an edit immediately.
-- **Error loop breaker**: 8 consecutive tool failures → stop.
-- **Semantic anchoring**: failed commands, successful edits, and search results are tagged to survive history trimming.
-- **Write-file guard**: rejects `write_file` on existing files >100 lines, forces the model to use `edit_file`.
-- **Tool output truncation**: head+tail strategy (60% head + 30% tail) preserves both the start and end of large outputs.
-- **Docker sandbox** for `run_command` when Docker is on PATH (enable with `--sandbox`).
+- **Feedback in the tool result.** Hints about repeats, temporary errors,
+  unedited probing and the turn budget ride on the result of the call that
+  earned them, not on injected messages.
+- **Loop detection** (`loopguard.py`): exact and near repeats, cycles and
+  stagnation add a `[loop]` note, raise the temperature for the next requests,
+  and stop the run after `loop_abort_streak` findings with no new step. A
+  repeating stream is cut off (`degenerate.py`).
+- **Folded history** (default `context_strategy="fold"`): past 60% of the
+  window, old steps collapse into a one-line-per-call ledger without a model
+  call. `--context trim` keeps the last N messages instead.
+- **LLM compaction** above 70% of the window, as a last resort.
+- **Error limit:** 8 consecutive tool failures stop the run.
+- **Tool output** that has to be cut keeps its head and tail, and shell output
+  is saved in full to a file the model can search.
+- **Docker sandbox** for `run_command` with `--sandbox` when Docker is on PATH.
 
 ## Async + retries
 
@@ -379,74 +376,35 @@ pip install -e '.[dev]'
 pytest -q
 ```
 
-280 tests covering tools, agent loop, quality monitoring, context compaction, permissions, index, benchmarks, and the API facade. Smoke tests that hit a real endpoint are marked `@pytest.mark.smoke` and skipped by default.
+The tests cover the tools, agent loop, loop steering, context folding,
+permissions, index and graph, benchmarks and the API. Smoke tests that hit a
+real endpoint are marked `@pytest.mark.smoke` and skipped by default.
 
 ## Layout
 
 ```
 squishy/
-  api.py          # Squishy facade (programmatic API)
-  agent.py        # async agent loop + safety patterns
-  client.py       # AsyncOpenAI wrapper + retries (only network module)
-  cli.py          # REPL + Shift+Tab mode cycling
-  config.py       # env vars, permission modes, tuning knobs
-  context.py      # project detection, system prompt, history trim, LLM compaction
-  display.py      # rich terminal output
-  errors.py       # typed exception hierarchy
-  quality.py      # response quality monitoring (degenerate loop detection)
-  plan_state.py   # plan lifecycle management
-  tool_restrictions.py  # per-mode tool allowlists + shell command validation
-  bench/
-    runner.py         # async batch runner + JSONL writer
-    swebench.py       # SWE-bench harness (action-biased prompt)
-    terminalbench.py  # Terminal-bench harness
-    cli.py            # squishy-bench entry point
-  index/
-    model.py          # Node / Index / IndexMeta dataclasses
-    walker.py         # repo walk + SKIP_DIRS + .gitignore + cap
-    ast_py.py         # Python symbol extraction (stdlib ast)
-    ast_generic.py    # regex fallback for JS/TS/Go/Rust/C/...
-    build.py          # assembles tree; incremental hash-based reuse
-    summarize.py      # optional LLM summaries with concurrency + budget
-    staleness.py      # mtime-based freshness check
-    store.py          # save/load .squishy/index.json
-  tools/
-    base.py       # Tool, ToolResult, ToolContext dataclasses
-    fs.py         # 6 filesystem tools (read, write, edit, list, search, glob)
-    recall.py     # lexical index lookup
-    shell.py      # run_command (async, optional Docker sandbox)
-    plan.py       # plan_task, update_plan, get_plan
-    scratchpad.py # save_note, show_diff
-    __init__.py   # registry + dispatch + permission gate
-tests/
-  test_tools_fs.py
-  test_tools_shell.py
-  test_parsing.py
-  test_context.py
-  test_agent_loop.py       # scripted FakeClient
-  test_permissions.py
-  test_api.py              # Squishy facade
-  test_bench.py            # runner + terminal-bench
-  test_retry.py            # client retry / error translation
-  test_quality.py          # quality monitoring checks
-  test_cli.py
-  test_plan_tools.py
-  test_plan_mode_e2e.py
-  test_change_tracking.py
-  test_edge_cases.py
-  test_token_counting.py
-  test_tool_context_state.py
-  test_context_loading.py
-  test_file_browser.py
-  test_index_walker.py
-  test_index_ast_py.py
-  test_index_build.py
-  test_index_store.py
-  test_index_summarize.py
-  test_index_staleness.py
-  test_index_optimize.py
-  test_recall_tool.py
-  test_live_api.py         # @pytest.mark.smoke (skipped by default)
+  api.py            # Squishy facade (programmatic API)
+  cli.py            # interactive CLI and one-shot mode
+  agent.py          # async agent loop
+  agent_dispatch.py # tool dispatch and display
+  agent_state.py    # TaskResult, loop state, message helpers
+  agent_safety.py   # capped system nudges
+  loopguard.py      # loop detection
+  degenerate.py     # repeating-stream detection
+  client.py         # OpenAI-compatible client + retries
+  config.py         # env vars, permission modes, tuning knobs
+  context.py        # system prompt, history folding and compaction
+  tool_restrictions.py  # per-mode tool allowlists
+  tool_aliases.py   # other harnesses' tool names mapped to ours
+  tools/            # filesystem, shell, graph, recall, web, output spill
+  index/            # /init file and symbol index
+  graph/            # code graph and text search
+  mcp/              # MCP client
+  bench/            # SWE-bench and Terminal-bench runners
+examples/
+  git_worker.py     # run a task in a throwaway worktree, commit to a branch
+tests/              # pytest suite
 ```
 
 ## License
