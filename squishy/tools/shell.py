@@ -331,6 +331,15 @@ async def _run_command(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     }
     if test_summary:
         data["test_summary"] = test_summary
+    if data["truncated"]:
+        full = stdout_b + (b"\n--- stderr ---\n" + stderr_b if stderr_b else b"")
+        path = ctx.output_spill.save(full)
+        if path:
+            data["full_output"] = path
+            data["full_output_note"] = (
+                "Output was cut. All of it is in `full_output`: search it with "
+                "search_files or grep, or read_file it, instead of rerunning."
+            )
     # Escape brackets so Rich does not swallow the sandbox tag
     _esc = "\\"
     display = f"exit={exit_code}" + (f" {_esc}[sandbox]" if sandboxed else "")

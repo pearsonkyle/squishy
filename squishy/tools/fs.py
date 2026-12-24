@@ -831,6 +831,17 @@ async def _edit_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
             ),
         )
 
+    # Reported as a success, this told the model it had fixed something and
+    # counted as a source edit, which silenced the no-edit notices.
+    if old_str == new_str:
+        return ToolResult(
+            False,
+            error=(
+                "new_str is identical to old_str, so nothing would change. Put "
+                "the corrected text in new_str, or move on if the file is right."
+            ),
+        )
+
     abs_path, err, _scratch = _resolve_writable(path, ctx.working_dir)
     if err:
         return ToolResult(False, error=err)
@@ -1187,7 +1198,8 @@ async def _search_files(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     search_path = args.get("path", ".")
     glob = args.get("glob")
  
-    abs_path, err = _safe_resolve(
+    # Scratch paths too: that is where cut command output is saved.
+    abs_path, err, _scratch = _resolve_writable(
         search_path if isinstance(search_path, str) else ".", ctx.working_dir
     )
     if err:

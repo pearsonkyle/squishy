@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 import threading
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -80,6 +80,25 @@ class CodeGraph:
         return self.neighbors(node_id, EdgeKind.CALLS)
 
     # -------------------------------------------------------------- search
+
+    def all_nodes(self) -> list[Node]:
+        with self._lock:
+            return list(self._nodes.values())
+
+    def usage_by_file(self) -> Counter[str]:
+        """How many symbols elsewhere call, import or subclass into each file."""
+        with self._lock:
+            used: Counter[str] = Counter()
+            for kind in (EdgeKind.CALLS, EdgeKind.IMPORTS, EdgeKind.INHERITS):
+                for dst, sources in self._rev[kind].items():
+                    target = self._nodes.get(dst)
+                    if target is None:
+                        continue
+                    used[target.path] += sum(
+                        1 for s in sources
+                        if s in self._nodes and self._nodes[s].path != target.path
+                    )
+            return used
 
     def all_names(self) -> list[str]:
         """Every symbol name in the graph, sorted — for did-you-mean lookups."""
@@ -180,12 +199,17 @@ class CodeGraph:
         ):
             if len(candidate) <= max_chars:
                 return candidate
-        return self._repo_map_by_file(names=False)[:max_chars] + "\n… (truncated)"
+        # Cut at the least used files, not at whatever sorts last by path.
+        ranked = self._repo_map_by_file(names=False, by_usage=True)
+        return ranked[:max_chars] + "\n… (truncated)"
 
-    def _repo_map_by_file(self, names: bool = True) -> str:
+    def _repo_map_by_file(self, names: bool = True, by_usage: bool = False) -> str:
         """One line per file: path, symbol count, and optionally symbol names."""
         lines = ["(one line per file — call explore on anything that looks relevant)"]
-        for file_node in sorted(self.nodes_of_kind(NodeKind.FILE), key=lambda n: n.path):
+        used = self.usage_by_file() if by_usage else Counter()
+        for file_node in sorted(
+            self.nodes_of_kind(NodeKind.FILE), key=lambda n: (-used[n.path], n.path)
+        ):
             children = [c.name for c in self.children(file_node.node_id)]
             entry = f"{file_node.path} ({len(children)})"
             if names and children:

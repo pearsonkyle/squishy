@@ -2,13 +2,17 @@
 
 Minimal local-LLM coding agent. OpenAI-compatible.
 
-A small async Python CLI + library that turns any OpenAI-compatible endpoint (LM Studio, vLLM, llama.cpp with `--api`) into a tool-calling coding assistant. 13 tools, one agent loop, no Docker stack, no Go proxy. Ships with SWE-bench and Terminal-bench harnesses.
+A small async Python CLI + library that turns any OpenAI-compatible endpoint (LM Studio, vLLM, llama.cpp with `--api`) into a tool-calling coding assistant. 15 tools, one agent loop, no Docker stack, no Go proxy. Ships with SWE-bench and Terminal-bench harnesses.
+
+![squishy finding and fixing a failing test](docs/images/cli-fix-a-test.png)
+
+New here? **[Getting started](docs/getting-started.md)** covers installing,
+model servers, the command line, the Python API and the git worker.
 
 ## Install
 
 ```bash
-cd squishy
-pip install -e .
+pip install git+https://github.com/pearsonkyle/squishy
 ```
 
 Python 3.11+.
@@ -155,6 +159,12 @@ that otherwise cost a crawl:
 | `impact_of(symbol)` | Everything that transitively depends on it, before you change shared code |
 | `repo_map()` | Every file with its classes and functions, for orientation |
 
+`recall` ranks by names and by docstring text together, so a description of
+behaviour works there too. When no symbol name matches, `explore` searches docstrings and identifier
+words instead ("which class detects a stream repeating itself"), shows the
+best match and names the others. Caller lists name production code and only
+count tests.
+
 `explore` is deliberately one strong tool rather than three weak ones: a
 single call covers the whole first phase of a bug fix. The graph tools stay
 out of the tool schema entirely when no graph exists, so the model is never
@@ -162,6 +172,21 @@ offered a tool that can only answer "run /init first".
 
 `--tools graph` is a narrow profile — shell, file primitives and `explore`
 — for models that do better with a small schema.
+
+Command output too long for one result is saved in full to a temp file that the
+model can search or read, so it never has to rerun a command to see the rest.
+
+## Git worker
+
+`examples/git_worker.py` runs a task in a throwaway worktree and commits the
+result to a new branch, leaving your checkout alone:
+
+```bash
+python examples/git_worker.py ~/code/app "fix the failing test" \
+    --branch agent/fix-test --check "pytest -q"
+```
+
+Exit codes, sandboxing and limits: [getting started](docs/getting-started.md#git-worker).
 
 ## Permission modes
 
@@ -195,7 +220,6 @@ async def main():
             "Fix the TypeError in app.py",
             working_dir="/tmp/repo",
             timeout=300,                 # overall task timeout
-            permission_mode="edits",     # per-run override of the facade default
             on_text=lambda chunk: print(chunk, end=""),
             on_event=lambda ev: print(ev),   # structured lifecycle events
         )
@@ -230,6 +254,9 @@ Typed exceptions from `squishy.errors`:
 - `BenchError` — benchmark harness setup/execution error.
 
 ## Benchmarks
+
+How squishy's pass rate, turns and token use compare with Pi, OpenCode,
+mini-swe-agent and goose on the same local model: [docs/benchmarks.md](docs/benchmarks.md).
 
 `squishy-bench` runs SWE-bench instances or Terminal-bench tasks concurrently with a live LLM.
 

@@ -189,7 +189,7 @@ thinking off, which made the two runs incomparable.
 
 ### Indexing
 
-`/init` or `--init` builds `.squishy/index.json` -- a tree of files with symbols extracted via `ast` (Python) or regex fallback (other languages). Docstrings become summaries for free; files without docstrings get optional LLM-generated summaries. Rebuilds are incremental by file hash. The `recall` tool does lexical scored lookup against this index.
+`/init` or `--init` builds `.squishy/index.json` -- a tree of files with symbols extracted via `ast` (Python) or regex fallback (other languages). Docstrings become summaries for free; files without docstrings get optional LLM-generated summaries. Rebuilds are incremental by file hash. The `recall` tool does scored lookup against this index, fusing two rankings: name/path/summary matching (right for symbol names) and `graph/textsearch.py`'s BM25 over full docstrings read from the graph (right for descriptions). A symbol already listed under an earlier file result is not repeated. Check changes with `PYTHONPATH=. python scripts/retrieval/eval_recall.py`; do not tune to its held-out queries.
 
 ### The code graph
 
@@ -206,6 +206,13 @@ index answers *where does this live*; the graph answers *who calls this* and
   subclasses + impact radius in a single call, which is the whole first phase
   of a bug fix. It filters to exact matches when the query hits one, because
   substring noise stays in the transcript for the rest of the run.
+- When no name matches, `graph/textsearch.py` ranks symbols by BM25 over
+  identifier words and docstrings (module docstrings included, so a class is
+  found by what its file says it is for). Only the top hit shows source. It is
+  a fallback: a name hit always wins.
+- Caller, callee and impact lists name production code and count tests
+  (`+12 in tests`). On this repo that took `explore("dispatch")` from 8.2k
+  characters to 2.0k.
 - The graph tools leave the schema entirely when `has_graph` is false. Same
   rule as `recall`: never advertise a tool whose only possible answer is "run
   /init first".
@@ -312,6 +319,18 @@ the opposite: a turn costs 8.5-11k prompt tokens because the whole transcript
 is resent, while an outline saves 0.4-3.7k, so an outline that forces a
 follow-up read is a net loss at every size. Above the cap the body is snipped
 anyway, so the follow-up was always going to happen.
+
+`run_command` output that had to be cut is saved whole by `tools/spill.py`
+(private dir, 8 newest, 10 MB cap) and named in `full_output`, an idea taken
+from goose. Without it the dropped middle could only be had by running the
+command again. The file name is a content hash, or every repeat would look
+new to the loop guard.
+
+### Examples
+
+`examples/git_worker.py` is user-facing and covered by
+`tests/test_git_worker.py`. It restores the worktree's `.git` link before every
+git command of its own and commits with hooks off: the agent can write both.
 
 ### Bench harnesses
 

@@ -1,7 +1,8 @@
-"""`recall` tool — lexical search over the repo index.
+"""`recall` tool — search over the repo index.
  
-Scores tree nodes by (a) name+path substring match, (b) token overlap with
-summary. Returns the top-K matching subtrees trimmed to `depth` children deep.
+Ranks tree nodes twice -- name/path/summary matching, and BM25 over everything
+written about a symbol (full docstrings, when the graph exists) -- and fuses
+the two. Returns the top-K matching subtrees trimmed to `depth` children deep.
 Enough for the model to decide what to `read_file` next.
 """
  
@@ -11,9 +12,11 @@ import json
 import re
 from typing import Any
  
+from squishy.graph import CodeGraph, load_graph, textsearch
 from squishy.index.model import Node
 from squishy.index.store import index_path, load_index
 from squishy.tools.base import Tool, ToolContext, ToolResult
+from squishy.tools.graph import graph_for
  
 MAX_RESULTS = 25
 DEFAULT_LIMIT = 10
@@ -97,6 +100,90 @@ def _score(node: Node, q_lower: str, q_tokens: set[str]) -> float:
     return score
  
  
+# Reciprocal-rank fusion: how much a list position counts, and the bonus that
+# keeps a symbol the query names outright above any description match.
+_RRF_K = 10
+_EXACT_BONUS = 1.0
+_SYMBOL_KINDS = ("class", "function", "method", "symbol")
+
+
+def _docstrings(graph: CodeGraph | None) -> dict[tuple[str, str], str]:
+    """(path, name) -> full docstring; the index only keeps each first line."""
+    if graph is None:
+        return {}
+    found: dict[tuple[str, str], str] = {}
+    for node in graph.all_nodes():
+        if node.docstring:
+            found[(node.path, node.name)] = node.docstring
+    return found
+
+
+def _ranked(
+    root: Node, query: str, graph: CodeGraph | None
+) -> list[Node]:
+    """Index nodes matching ``query``, best first.
+
+    Fuses two rankings: substring/token matching, which is right for names,
+    and BM25 over everything written about a symbol, which finds code from a
+    description of what it does.
+    """
+    nodes = [n for n in root.walk() if n.kind != "repo"]
+    docstrings = _docstrings(graph)
+    files = {n.path: n for n in nodes if n.kind == "file"}
+
+    def _prose(node: Node) -> str:
+        return docstrings.get((node.path, node.name), node.summary)
+
+    documents = []
+    for node in nodes:
+        texts = [_prose(node)]
+        # A module docstring says what its top-level symbols are for.
+        if node.kind in ("class", "function") and node.path in files:
+            owner = files[node.path]
+            texts.append(" ".join(set(textsearch.terms(_prose(owner)))))
+        documents.append(textsearch.document(node.name, *texts, path=node.path))
+
+    q_lower = query.strip().lower()
+    # "the" and "to" matching a name says nothing about what is wanted.
+    q_tokens = _tokens(query) - textsearch.STOPWORDS
+    described = textsearch.bm25(documents, query)
+    described = [
+        s * (_DOWNRANK_FACTOR if _is_downranked(n.path) else 1.0)
+        for n, s in zip(nodes, described, strict=True)
+    ]
+    lexical = [_score(n, q_lower, q_tokens) for n in nodes]
+
+    fused = [0.0] * len(nodes)
+    for scores in (lexical, described):
+        order = sorted(
+            (i for i, s in enumerate(scores) if s > 0),
+            key=lambda i: (-scores[i], nodes[i].path, nodes[i].name),
+        )
+        for position, i in enumerate(order):
+            fused[i] += 1 / (_RRF_K + position)
+
+    joined = "_".join(q_lower.split())
+    for i, node in enumerate(nodes):
+        if fused[i] and node.name.lower().strip("_") in (q_lower, joined):
+            fused[i] += _EXACT_BONUS
+        if node.kind in _SYMBOL_KINDS:
+            fused[i] *= 1.05
+
+    order = sorted(
+        (i for i, s in enumerate(fused) if s > 0),
+        key=lambda i: (-fused[i], nodes[i].path, nodes[i].name),
+    )
+    return [nodes[i] for i in order]
+
+
+def _shown(entry: dict[str, Any]) -> set[tuple[str, str]]:
+    """Every (path, name) a trimmed result puts in front of the model."""
+    keys = {(entry["path"], entry["name"])}
+    for child in entry.get("children", []):
+        keys |= _shown(child)
+    return keys
+
+
 def _trim(
     node: Node, depth: int, q_lower: str = "", q_tokens: set[str] | None = None,
 ) -> dict[str, Any]:
@@ -153,45 +240,48 @@ async def _recall(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     if not q_tokens and not q_lower:
         return ToolResult(False, error="query contains no searchable tokens")
 
-    scored: list[tuple[float, Node]] = []
-    for node in idx.root.walk():
-        if node.kind == "repo":
-            continue
-        s = _score(node, q_lower, q_tokens)
-        if s > 0:
-            scored.append((s, node))
-    scored.sort(key=lambda t: (-t[0], t[1].path, t[1].name))
+    ranked = _ranked(idx.root, query, graph_for(ctx))
 
     budget = int(args.get("token_budget", DEFAULT_TOKEN_BUDGET))
     results: list[dict[str, Any]] = []
+    shown: set[tuple[str, str]] = set()
     used = 0
-    for _s, node in scored[:limit]:
+    repeated = 0
+    for node in ranked:
+        if len(results) >= limit:
+            break
+        # Already listed as a child of an earlier result: paying for it twice
+        # buys the model nothing.
+        if (node.path, node.name) in shown:
+            repeated += 1
+            continue
         entry = _trim(node, depth, q_lower, q_tokens)
         cost = len(json.dumps(entry, ensure_ascii=False)) // 3.5
         # Always emit the top hit: the whole point is to name the best file.
         if results and used + cost > budget:
             break
         results.append(entry)
+        shown |= _shown(entry)
         used += cost
 
     data: dict[str, Any] = {
         "query": query,
         "results": results,
-        "total_matched": len(scored),
+        "total_matched": len(ranked),
         "returned": len(results),
     }
-    if len(results) < len(scored):
+    if len(results) + repeated < len(ranked):
         # Announce truncation explicitly: silence reads to the model as
         # "there is nothing else", which is exactly when it stops looking.
         data["truncated"] = (
-            f"showing {len(results)} of {len(scored)} matches (~{budget}-token "
+            f"showing {len(results)} of {len(ranked)} matches (~{budget}-token "
             "budget). Narrow the query, raise token_budget, or use search_files "
             "for exhaustive matching."
         )
     return ToolResult(
         True,
         data=data,
-        display=f"{len(results)} of {len(scored)} matches",
+        display=f"{len(results)} of {len(ranked)} matches",
     )
  
  
@@ -214,19 +304,9 @@ def recall_from_index(
     if idx is None:
         return []
 
-    q_lower = problem_text.strip().lower()[:500]
-    q_tokens = _tokens(problem_text)
-    if not q_tokens:
+    if not _tokens(problem_text):
         return []
-
-    scored: list[tuple[float, Node]] = []
-    for node in idx.root.walk():
-        if node.kind == "repo":
-            continue
-        s = _score(node, q_lower, q_tokens)
-        if s > 0:
-            scored.append((s, node))
-    scored.sort(key=lambda t: (-t[0], t[1].path, t[1].name))
+    ranked = _ranked(idx.root, problem_text[:2000], load_graph(str(workspace)))
 
     # Build a path → file-node map once so sibling-class lookup is O(1).
     file_by_path: dict[str, Node] = {}
@@ -245,7 +325,7 @@ def recall_from_index(
         results.append(_trim(node, 0))
         return True
 
-    for _, node in scored[: limit * 3]:
+    for node in ranked[: limit * 3]:
         if len(results) >= limit:
             break
         if not _emit(node):

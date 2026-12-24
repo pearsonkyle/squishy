@@ -53,6 +53,7 @@ class _RawFile:
     imports: set[str] = field(default_factory=set)
     imported_names: dict[str, str] = field(default_factory=dict)
     symbols: list[_RawSymbol] = field(default_factory=list)
+    docstring: str | None = None
 
 
 def iter_python_files(root: Path) -> list[Path]:
@@ -96,23 +97,40 @@ def _extract_file(root: Path, file_path: Path) -> _RawFile | None:
     if module.endswith(".__init__"):
         module = module[: -len(".__init__")]
     raw = _RawFile(path=rel, module=module,
-                   line_count=len(source.splitlines()))
+                   line_count=len(source.splitlines()),
+                   docstring=ast.get_docstring(tree))
+    package = module if rel.endswith("__init__.py") else module.rpartition(".")[0]
 
     for stmt in ast.walk(tree):
         if isinstance(stmt, ast.Import):
             for alias in stmt.names:
                 raw.imports.add(alias.name)
                 raw.imported_names[alias.asname or alias.name] = alias.name
-        elif isinstance(stmt, ast.ImportFrom) and stmt.module and stmt.level == 0:
-            raw.imports.add(stmt.module)
+        elif isinstance(stmt, ast.ImportFrom):
+            source_module = _import_source(stmt, package)
+            if not source_module:
+                continue
+            raw.imports.add(source_module)
             for alias in stmt.names:
-                raw.imported_names[alias.asname or alias.name] = (
-                    f"{stmt.module}.{alias.name}"
-                )
+                dotted = f"{source_module}.{alias.name}"
+                # `from pkg import mod` imports a file, not just the package.
+                raw.imports.add(dotted)
+                raw.imported_names[alias.asname or alias.name] = dotted
 
     for node in tree.body:
         _extract_symbol(raw, node, parent_id=rel, parent_kind=NodeKind.FILE)
     return raw
+
+
+def _import_source(stmt: ast.ImportFrom, package: str) -> str:
+    """The dotted module a ``from`` import reads, relative dots resolved."""
+    if stmt.level == 0:
+        return stmt.module or ""
+    parts = package.split(".") if package else []
+    if stmt.level - 1 > len(parts):
+        return ""
+    base = parts[: len(parts) - (stmt.level - 1)]
+    return ".".join([*base, stmt.module] if stmt.module else base)
 
 
 def _extract_symbol(
@@ -207,6 +225,7 @@ def _register_nodes(graph: CodeGraph, raw_files: list[_RawFile]) -> None:
                 # file look one line long — harmless until something needed to
                 # ask whether a file fits in a single read.
                 end_lineno=raw.line_count,
+                docstring=raw.docstring,
             )
         )
         for symbol in raw.symbols:
