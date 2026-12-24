@@ -45,6 +45,11 @@ sampling, `max_turns` 20:
 | no index | 3/8 | 4 | 34.9k | 311k | 242 s |
 | `--init`, 0.4.0 before the multi-word `explore` fix | 2/8 | 5 | 22.1k | 205k | 83 s |
 | `--init`, 0.4.0 | 4/8 | 4 | 19.4k | 159k | 97 s |
+| `--init`, 0.5.0 (text search, shorter caller lists) | 3/8 | 4.5 | 24.8k | 202k | 106 s |
 
-Four questions and two seeds is a small sample: read the token and time
-columns as solid and the correct column as indicative.
+Four questions and two seeds is a small sample at temperature 1.0, where one
+run's path differs a lot from the next. The index clearly saves tokens and time
+against no index. The last two rows are not distinguishable: 0.5.0 makes single
+`explore` results much shorter (`dispatch`: 8.2k to 2.0k characters) and finds
+code from a description, but that has not yet shown up as better answers. The
+model usually calls `recall` first, which does not use the new text search.
