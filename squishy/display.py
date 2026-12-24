@@ -13,11 +13,9 @@ from rich.panel import Panel
 from rich.spinner import Spinner
 from rich.text import Text
 
-
 # Re-exported so existing `from squishy.display import estimate_tokens`
 # imports keep working; the implementation now lives in squishy.tokens.
 from squishy.tokens import estimate_tokens as estimate_tokens
-from squishy.tool_restrictions import get_allowed_tools
 
 MODE_COLORS = {"plan": "ansicyan", "edits": "ansigreen", "yolo": "ansimagenta", "bench": "ansiyellow"}
 
@@ -124,7 +122,9 @@ class Display:
             )
         else:
             lines.append(f"[dim]history: {strategy}[/]")
-        self.console.print(Panel("\n".join(lines), title="context", border_style="blue"))
+        self.console.print(
+            Panel("\n".join(lines), title="context (estimated)", border_style="blue")
+        )
 
     def set_mode(self, mode: str) -> None:
         """Record the current permission mode so it can be shown alongside
@@ -443,28 +443,22 @@ class Display:
         self.stop_thinking()
         self.console.print(f"  [yellow]↻ loop:[/] [dim]{rich_escape(first)} — sampling hotter[/]")
 
-    def status(self, mode: str) -> None:
-        """Display current configuration and tool availability."""
-        allowed = get_allowed_tools(mode)
-        
-        self.console.rule(f"[bold]{mode.upper()} MODE[/]", style=MODE_COLORS.get(mode, "dim"))
-        
+    def status(
+        self, mode: str, *, model: str = "", base_url: str = "", goal: str = "",
+        sandbox: bool = False, tools: str = "standard",
+    ) -> None:
+        """The session at a glance, for ``/status``."""
         s = self.stats
-        token_str = fmt_tokens(s.prompt_tokens + s.completion_tokens, s.context_window)
-        lines = [
-            f"mode:     {mode}",
-            f"tokens:   {token_str}",
+        shell = "run_command asks first" if mode == "edits" else "no prompts"
+        rows = [
+            ("model", model or self.model),
+            ("endpoint", base_url),
+            ("mode", f"{mode} ({shell})"),
+            ("tools", tools),
+            ("sandbox", "on" if sandbox else "off"),
+            ("context", context_meter(s.context_tokens, s.context_window)),
+            ("session", f"{fmt_tokens(s.tokens)} tokens used"),
+            ("goal", goal or "none (/goal to set one)"),
         ]
-        
-        if mode == "plan":
-            lines.append("tools:    read-only + read-only shell allowlist")
-            lines.append(f"  allowed: {', '.join(sorted(allowed))}")
-            lines.append("  run_command: ls, cat, grep, find, git log/status/diff, pytest --collect-only, ...")
-        elif mode == "edits":
-            lines.append("tools:    read + write")
-            lines.append(f"  allowed: {', '.join(sorted(allowed))}")
-            lines.append("  denied:  run_command (requires prompt)")
-        else:  # yolo
-            lines.append("tools:    all (unrestricted)")
-        
-        self.console.print("\n".join(lines))
+        body = "\n".join(f"{k:<9} {rich_escape(v)}" for k, v in rows if v)
+        self.console.print(Panel(body, title="status", border_style="blue"))
