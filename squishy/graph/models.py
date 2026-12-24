@@ -22,6 +22,17 @@ class NodeKind(str, Enum):
     METHOD = "method"
 
 
+def is_test_path(path: str) -> bool:
+    """True for test code, which answers "who uses this" far less than it costs."""
+    *dirs, name = path.split("/")
+    return (
+        any(d in ("tests", "test") for d in dirs)
+        or name.startswith("test_")
+        or name.endswith("_test.py")
+        or name == "conftest.py"
+    )
+
+
 class EdgeKind(str, Enum):
     """The kind of relationship an edge represents."""
 

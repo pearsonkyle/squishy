@@ -155,6 +155,11 @@ that otherwise cost a crawl:
 | `impact_of(symbol)` | Everything that transitively depends on it, before you change shared code |
 | `repo_map()` | Every file with its classes and functions, for orientation |
 
+When no symbol name matches, `explore` searches docstrings and identifier
+words instead ("which class detects a stream repeating itself"), shows the
+best match and names the others. Caller lists name production code and only
+count tests.
+
 `explore` is deliberately one strong tool rather than three weak ones: a
 single call covers the whole first phase of a bug fix. The graph tools stay
 out of the tool schema entirely when no graph exists, so the model is never
@@ -230,6 +235,9 @@ Typed exceptions from `squishy.errors`:
 - `BenchError` — benchmark harness setup/execution error.
 
 ## Benchmarks
+
+How squishy's pass rate, turns and token use compare with Pi, OpenCode and
+mini-swe-agent on the same local model: [docs/benchmarks.md](docs/benchmarks.md).
 
 `squishy-bench` runs SWE-bench instances or Terminal-bench tasks concurrently with a live LLM.
 

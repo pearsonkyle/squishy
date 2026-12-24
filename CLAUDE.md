@@ -206,6 +206,13 @@ index answers *where does this live*; the graph answers *who calls this* and
   subclasses + impact radius in a single call, which is the whole first phase
   of a bug fix. It filters to exact matches when the query hits one, because
   substring noise stays in the transcript for the rest of the run.
+- When no name matches, `graph/textsearch.py` ranks symbols by BM25 over
+  identifier words and docstrings (module docstrings included, so a class is
+  found by what its file says it is for). Only the top hit shows source. It is
+  a fallback: a name hit always wins.
+- Caller, callee and impact lists name production code and count tests
+  (`+12 in tests`). On this repo that took `explore("dispatch")` from 8.2k
+  characters to 2.0k.
 - The graph tools leave the schema entirely when `has_graph` is false. Same
   rule as `recall`: never advertise a tool whose only possible answer is "run
   /init first".

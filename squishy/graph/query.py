@@ -9,7 +9,8 @@ from __future__ import annotations
 import difflib
 from pathlib import Path
 
-from squishy.graph.models import EdgeKind, Node, NodeKind
+from squishy.graph import textsearch
+from squishy.graph.models import EdgeKind, Node, NodeKind, is_test_path
 from squishy.graph.store import CodeGraph
 
 # `explore` returns several symbols at once, and a single 400-line class body
@@ -129,6 +130,20 @@ def no_match_guidance(
     )
 
 
+def _summarise(nodes: list[Node]) -> str:
+    """Production symbols by name; tests as a count, since each one is tokens."""
+    code = [n.node_id for n in nodes if not is_test_path(n.path)]
+    tests = [n.node_id for n in nodes if is_test_path(n.path)]
+    if not code:
+        code, tests = tests[:_IMPACT_PREVIEW // 2], tests[_IMPACT_PREVIEW // 2 :]
+    parts = code[:_IMPACT_PREVIEW]
+    if len(code) > _IMPACT_PREVIEW:
+        parts.append(f"+{len(code) - _IMPACT_PREVIEW} more")
+    if tests:
+        parts.append(f"+{len(tests)} in tests")
+    return ", ".join(parts)
+
+
 def explore(
     graph: CodeGraph,
     root: Path,
@@ -142,8 +157,13 @@ def explore(
     Designed so a single call replaces a search/read crawl.
     """
     scored = graph.search_scored(query, limit=limit)
+    related: list[Node] = []
     if not scored:
-        return no_match_guidance(graph, query, search_tool)
+        found = textsearch.rank(graph.all_nodes(), query, limit=limit + 2)
+        if not found:
+            return no_match_guidance(graph, query, search_tool)
+        # A description is a guess: show the best one in full, name the rest.
+        scored, related = [(0.0, found[0])], found[1:]
     # An exact hit answers the question; the substring matches underneath it
     # are noise that stays in the transcript for the rest of the run.
     if scored[0][0] >= _EXACT_MATCH_SCORE:
@@ -164,18 +184,17 @@ def explore(
         callees = graph.callees(node.node_id)
         subclasses = graph.reverse_neighbors(node.node_id, EdgeKind.INHERITS)
         if callers:
-            block.append("Called by: " + ", ".join(c.node_id for c in callers))
+            block.append("Called by: " + _summarise(callers))
         if callees:
-            block.append("Calls: " + ", ".join(c.node_id for c in callees))
+            block.append("Calls: " + _summarise(callees))
         if subclasses:
-            block.append("Subclassed by: " + ", ".join(s.node_id for s in subclasses))
+            block.append("Subclassed by: " + _summarise(subclasses))
         impacted = graph.impact(node.node_id, depth=2)
         if impacted:
-            block.append(
-                "Impact radius (depth 2): "
-                + ", ".join(n.node_id for n in impacted[:_IMPACT_PREVIEW])
-            )
+            block.append("Impact radius (depth 2): " + _summarise(impacted))
         sections.append("\n".join(block))
+    if related:
+        sections.append("Also related: " + ", ".join(n.node_id for n in related))
     return "\n\n".join(sections)
 
 

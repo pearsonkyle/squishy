@@ -1,0 +1,50 @@
+# Harness comparison: tokens, turns and pass rate
+
+Measured with [agent-loop-bench](https://github.com/pearsonkyle/agent-loop-bench),
+16 tasks (coding tasks in Python and bash plus "trap" tasks), 3 samples each,
+Gemma 4 E4B Coder IQ4_XS (one weights file for every run). Settings match Pi's
+published run: temperature 1.0, top_p 0.95, top_k 64, no penalties, thinking
+off, 40 turns, 16k reply cap. Measured December 2026.
+
+| | Pi (published) | squishy 0.4 | OpenCode 1.19.6 | mini-swe-agent 3.1.0 |
+|---|---|---|---|---|
+| pass | 28/48 (58%) | **32/48 (67%)** | 23/48 (48%) | 11/48 (23%) |
+| stuck in a loop | 0 | 0 | 0 | 0 |
+| turns, median / mean | 6 / 6.8 | 5 / 6.4 | 6 / 5.5 | 7 / 7.0 |
+| tool calls, median | 5 | 4 | 5 | 5 |
+| context at start, median tokens | 1,356 | 1,538 | 6,521 | 857 |
+| peak context, median / max tokens | 2,236 / 33,575 | 2,536 / 17,407 | 7,616 / 42,238 | 2,236 / 8,006 |
+| output tokens, all runs | 24.1k | 24.0k | 22.4k | 34.4k |
+| prompt tokens per attempt, median | not published | 11.6k | 42.9k | 10.8k |
+| prompt tokens, all 48 attempts | not published | 0.90M | 2.09M | 0.62M |
+| time per attempt, median (same CPU) | GPU, not comparable | 106 s | 234 s | 108 s |
+
+## How to read it
+
+- A harness's fixed cost (system prompt and tool schemas) is paid on **every
+  turn**, because the whole transcript is resent. That is why OpenCode's
+  start context, about 4x squishy's, turns into 2.3x the total prompt tokens.
+- The squishy column predates three small fixes in 0.4.0 (single-file search,
+  the missing-input rule, removal of a step nudge). On the three tasks they
+  touch, the released code scored no worse.
+- mini-swe-agent's low score is mostly one failure: a run may only end with a
+  special submit command, and Gemma finishes in prose. 33 of 48 runs ended
+  that way. Counting the runs whose workspace was already right gives 19/48.
+- With 3 samples per task, a gap of one or two passes between two harnesses is
+  noise.
+- One OpenCode attempt overflowed a 64k server context. Rerunning that task's
+  three attempts at 128k gave the same score.
+
+## Exploring this repository
+
+Four questions about squishy with known answers, 2 seeds each, same model and
+sampling, `max_turns` 20:
+
+| | correct | turns, median | tokens, median | tokens, total | time, median |
+|---|---|---|---|---|---|
+| no index | 3/8 | 4 | 34.9k | 311k | 242 s |
+| `--init`, 0.4.0 before the multi-word `explore` fix | 2/8 | 5 | 22.1k | 205k | 83 s |
+| `--init`, 0.4.0 | 4/8 | 4 | 19.4k | 159k | 97 s |
+
+Four questions and two seeds is a small sample: read the token and time
+columns as solid and the correct column as indicative.
