@@ -155,7 +155,8 @@ that otherwise cost a crawl:
 | `impact_of(symbol)` | Everything that transitively depends on it, before you change shared code |
 | `repo_map()` | Every file with its classes and functions, for orientation |
 
-When no symbol name matches, `explore` searches docstrings and identifier
+`recall` ranks by names and by docstring text together, so a description of
+behaviour works there too. When no symbol name matches, `explore` searches docstrings and identifier
 words instead ("which class detects a stream repeating itself"), shows the
 best match and names the others. Caller lists name production code and only
 count tests.

@@ -189,7 +189,7 @@ thinking off, which made the two runs incomparable.
 
 ### Indexing
 
-`/init` or `--init` builds `.squishy/index.json` -- a tree of files with symbols extracted via `ast` (Python) or regex fallback (other languages). Docstrings become summaries for free; files without docstrings get optional LLM-generated summaries. Rebuilds are incremental by file hash. The `recall` tool does lexical scored lookup against this index.
+`/init` or `--init` builds `.squishy/index.json` -- a tree of files with symbols extracted via `ast` (Python) or regex fallback (other languages). Docstrings become summaries for free; files without docstrings get optional LLM-generated summaries. Rebuilds are incremental by file hash. The `recall` tool does scored lookup against this index, fusing two rankings: name/path/summary matching (right for symbol names) and `graph/textsearch.py`'s BM25 over full docstrings read from the graph (right for descriptions). A symbol already listed under an earlier file result is not repeated. Check changes with `PYTHONPATH=. python scripts/retrieval/eval_recall.py`; do not tune to its held-out queries.
 
 ### The code graph
 
