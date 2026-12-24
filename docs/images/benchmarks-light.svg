@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 858 206" width="858" height="206" role="img" font-size="13" font-family="system-ui,-apple-system,Segoe UI,Helvetica,Arial,sans-serif">
+<title>Harness comparison on Gemma 4 E4B Coder</title>
+<text x="110.0" y="65" fill="#191919" text-anchor="end" font-weight="600">squishy</text>
+<text x="110.0" y="95" fill="#191919" text-anchor="end">Pi</text>
+<text x="110.0" y="125" fill="#191919" text-anchor="end">OpenCode</text>
+<text x="110.0" y="155" fill="#191919" text-anchor="end">goose</text>
+<text x="110.0" y="185" fill="#191919" text-anchor="end">mini-swe-agent</text>
+<text x="120.0" y="18" fill="#191919" font-weight="600">Tasks passed, of 48</text>
+<text x="120.0" y="36" fill="#666666" font-size="12">higher is better</text>
+<path fill="#257de0" d="M120 52h161.0q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-161.0z"/>
+<text x="291.0" y="65" fill="#191919">31</text>
+<path fill="#b8b8b8" d="M120 82h145.0q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-145.0z"/>
+<text x="275.0" y="95" fill="#191919">28</text>
+<path fill="#b8b8b8" d="M120 112h118.4q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-118.4z"/>
+<text x="248.4" y="125" fill="#191919">23</text>
+<path fill="#b8b8b8" d="M120 142h113.1q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-113.1z"/>
+<text x="243.1" y="155" fill="#191919">22</text>
+<path fill="#b8b8b8" d="M120 172h54.5q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-54.5z"/>
+<text x="184.5" y="185" fill="#191919">11</text>
+<line x1="120" y1="46" x2="120" y2="202" stroke="#666666" stroke-width="1"/>
+<text x="374.0" y="18" fill="#191919" font-weight="600">Prompt tokens, all runs</text>
+<text x="374.0" y="36" fill="#666666" font-size="12">lower is better</text>
+<path fill="#257de0" d="M374 52h63.1q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-63.1z"/>
+<text x="447.1" y="65" fill="#191919">0.85M</text>
+<text x="380.0" y="95" fill="#666666">not published</text>
+<path fill="#b8b8b8" d="M374 112h161.0q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-161.0z"/>
+<text x="545.0" y="125" fill="#191919">2.09M</text>
+<path fill="#b8b8b8" d="M374 142h52.8q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-52.8z"/>
+<text x="436.8" y="155" fill="#191919">0.72M</text>
+<path fill="#b8b8b8" d="M374 172h44.9q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-44.9z"/>
+<text x="428.9" y="185" fill="#191919">0.62M</text>
+<line x1="374" y1="46" x2="374" y2="202" stroke="#666666" stroke-width="1"/>
+<text x="628.0" y="18" fill="#191919" font-weight="600">Context before step one</text>
+<text x="628.0" y="36" fill="#666666" font-size="12">lower is better</text>
+<path fill="#257de0" d="M628 52h35.4q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-35.4z"/>
+<text x="673.4" y="65" fill="#191919">1,556</text>
+<path fill="#b8b8b8" d="M628 82h30.3q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-30.3z"/>
+<text x="668.3" y="95" fill="#191919">1,356</text>
+<path fill="#b8b8b8" d="M628 112h161.0q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-161.0z"/>
+<text x="799.0" y="125" fill="#191919">6,521</text>
+<path fill="#b8b8b8" d="M628 142h31.0q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-31.0z"/>
+<text x="669.0" y="155" fill="#191919">1,382</text>
+<path fill="#b8b8b8" d="M628 172h17.7q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-17.7z"/>
+<text x="655.7" y="185" fill="#191919">857</text>
+<line x1="628" y1="46" x2="628" y2="202" stroke="#666666" stroke-width="1"/>
+</svg>

@@ -1,419 +1,183 @@
 # squishy
 
-Minimal local-LLM coding agent. OpenAI-compatible.
-
-A small async Python CLI + library that turns any OpenAI-compatible endpoint (LM Studio, vLLM, llama.cpp with `--api`) into a tool-calling coding assistant. 15 tools, one agent loop, no Docker stack, no Go proxy. Ships with SWE-bench and Terminal-bench harnesses.
+A small coding agent for local models. Point it at llama.cpp, LM Studio, Ollama,
+vLLM or any OpenAI-compatible server and it reads, edits and runs code in your
+repository, from the terminal or from Python.
 
 ![squishy finding and fixing a failing test](docs/images/cli-fix-a-test.png)
 
-New here? **[Getting started](docs/getting-started.md)** covers installing,
-model servers, the command line, the Python API and the git worker.
-
-## Install
-
-```bash
-pip install git+https://github.com/pearsonkyle/squishy
-```
-
-Python 3.11+.
-
 ## Quick start
 
-Start any OpenAI-compatible server, then run `squishy` in your repo:
+```bash
+pip install git+https://github.com/pearsonkyle/squishy    # Python 3.11+
+llama-server -m model.gguf -c 16384 --jinja               # or your usual server
+cd your-repo && squishy                                   # finds the server itself
+```
+
+**[Getting started](docs/getting-started.md)** ·
+[How it works](docs/how-it-works.md) ·
+[Evaluations](docs/evaluation.md)
+
+## How it compares
+
+Gemma 4 E4B Coder (IQ4_XS), 16 small coding and "trap" tasks, 3 attempts each,
+the same sampling for every harness.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmarks-dark.svg">
+  <img src="docs/images/benchmarks-light.svg" alt="squishy passed 31 of 48 attempts, Pi 28, OpenCode 23, goose 22 and mini-swe-agent 11. squishy sent 0.85M prompt tokens, against 2.09M for OpenCode, 0.72M for goose and 0.62M for mini-swe-agent.">
+</picture>
+
+Read it with care:
+
+- **A few passes is noise** at 3 attempts per task. squishy and Pi are not
+  clearly different.
+- **squishy was tuned on these tasks**, so expect a smaller edge on your work.
+- It was measured on squishy 0.5.0. Pi's numbers are the published ones.
+- One small model on short tasks says little about large models or long work.
+
+<details>
+<summary>Full numbers and method</summary>
+
+Measured December 2026 with
+[agent-loop-bench](https://github.com/pearsonkyle/agent-loop-bench): temperature
+1.0, top_p 0.95, top_k 64, no penalties, thinking off, 40 turns, 16k reply cap,
+matching Pi's published run.
+
+| | Pi (published) | squishy 0.5.0 | OpenCode 1.19.6 | mini-swe-agent 3.1.0 | goose 1.64.0 |
+|---|---|---|---|---|---|
+| pass | 28/48 (58%) | **31/48 (65%)** | 23/48 (48%) | 11/48 (23%) | 22/48 (46%) |
+| stuck in a loop | 0 | 0 | 0 | 0 | 0 |
+| turns, median / mean | 6 / 6.8 | 5 / 5.8 | 6 / 5.5 | 7 / 7.0 | 6 / 7.0 |
+| tool calls, median | 5 | 4 | 5 | 5 | 5 |
+| context at start, median tokens | 1,356 | 1,556 | 6,521 | 857 | 1,382 |
+| peak context, median / max tokens | 2,236 / 33,575 | 2,567 / 18,145 | 7,616 / 42,238 | 2,236 / 8,006 | 2,328 / 4,892 |
+| output tokens, all runs | 24.1k | 24.4k | 22.4k | 34.4k | 26.5k |
+| prompt tokens per attempt, median | not published | 11.9k | 42.9k | 10.8k | 11.2k |
+| prompt tokens, all 48 attempts | not published | 0.85M | 2.09M | 0.62M | 0.72M |
+| time per attempt, median (same CPU) | GPU, not comparable | 106 s | 234 s | 108 s | 95 s |
+
+- A harness's fixed cost (system prompt and tool schemas) is paid on every turn.
+- mini-swe-agent may only end a run with a submit command, and Gemma finishes in
+  prose. 33 of 48 runs ended that way; counting correct workspaces gives 19/48.
+- goose ran with its developer extension only. Its 17 default tools also passed
+  22/48, using 1.29M prompt tokens.
+- One OpenCode attempt overflowed a 64k context; rerun at 128k, same score.
+- squishy 0.4 passed 32/48 on the same setup.
+
+#### Exploring a repository
+
+Four questions about squishy with known answers, 2 seeds each, same model and
+sampling, `max_turns` 20:
+
+| | correct | turns, median | tokens, median | tokens, total | time, median |
+|---|---|---|---|---|---|
+| no index | 3/8 | 4 | 34.9k | 311k | 242 s |
+| `--init`, 0.4.0 before the multi-word `explore` fix | 2/8 | 5 | 22.1k | 205k | 83 s |
+| `--init`, 0.4.0 | 4/8 | 4 | 19.4k | 159k | 97 s |
+| `--init`, 0.5.0 (text search, shorter caller lists) | 3/8 | 4.5 | 24.8k | 202k | 106 s |
+
+Four questions and two seeds is a small sample at temperature 1.0, where one
+run's path differs a lot from the next. The index clearly saves tokens and time
+against no index. The last two rows are not distinguishable.
+
+#### `recall` with description search
+
+The model often reaches for `recall` before `explore`, so `recall` now uses the
+text search too. Same four questions, 6 seeds each, both arms run on the same
+frozen copy of the repository:
+
+| | correct | turns, median | tokens, median | tokens, total | time, median |
+|---|---|---|---|---|---|
+| before | 10/24 | 5 | 22.5k | 615k | 92 s |
+| after | 15/24 | 4 | 19.9k | 560k | 107 s |
+
+| question | before | after |
+|---|---|---|
+| loop temperature | 2/6 | 5/6 |
+| callers of the history fold | 5/6 | 4/6 |
+| retry note | 0/6 | 1/6 |
+| stream repeating itself | 3/6 | 5/6 |
+
+More answers were right in fewer turns, but 24 runs cannot rule out chance
+(Fisher exact test, p = 0.25), and the median run was slower.
+
+Retrieval alone, without a model (`scripts/retrieval/eval_recall.py`):
+
+| queries | before | after |
+|---|---|---|
+| 20 descriptions, right symbol in top 5 | 9 | 11 |
+| 10 held-out descriptions, right symbol in top 5 | 5 | 6 |
+| 6 symbol names, right symbol first | 5 | 6 |
+
+</details>
+
+## Using it
 
 ```bash
-llama-server -m model.gguf -c 16384 --jinja      # or LM Studio, Ollama, vLLM
-squishy                                           # finds the server on its own
+squishy                                   # interactive
+squishy -m "create hello.py"              # one task, then exit
+squishy --yolo --goal "fix the tests" --check "pytest -q"   # until the check passes
 ```
 
-With no `--base-url`, squishy tries LM Studio's port first and then the usual
-llama.cpp, Ollama and vLLM ports, picks the served model, and reads the real
-context window from llama.cpp's `/props`. Be explicit when you need to:
+| In the REPL | |
+|---|---|
+| `/goal <text> --check <cmd>` | keep working until the command passes |
+| `/init` | index the repo so the model can find and trace code |
+| `/context`, `/compact` | see what fills the context window, or shrink it |
+| `@file`, `!cmd` | attach a file, run a command yourself |
+| Shift+Tab | switch between `edits` (asks before shell) and `yolo` |
 
-```bash
-squishy --base-url http://localhost:8080/v1 --model my-model
-export SQUISHY_BASE_URL=http://localhost:8080/v1   # or via env / .env
-```
-
-Usage modes:
-
-```bash
-squishy                          # interactive REPL
-squishy -m "create hello.py"     # one-shot (exit after)
-echo "read pyproject.toml" | squishy   # pipe mode
-```
-
-In the REPL the bottom bar shows how full the context window is right now
-(`ctx ▰▰▱▱▱▱▱▱ 4.1K/16.4K 25%`). `/context` breaks that down (system prompt,
-tool definitions, task, step ledger, tool output) and `/compact` folds old steps
-immediately. `/goal <text> --check <cmd>` keeps working until the command passes
-([goals](docs/getting-started.md#goals)).
-`@path` attaches a file, `!cmd` runs a shell command yourself, Shift+Tab
-cycles the permission mode.
-
-Useful flags:
-
-```
---small                    preset for small models: minimal tools, 2048-token replies
---tools PROFILE            standard | minimal | graph | shell
---context fold|trim        history strategy (default fold, see below)
---max-tokens N             reply token cap per turn
---temperature T            sampling temperature (default 0.3)
---top-p P / --top-k K / --min-p P   sampling cutoffs; unset leaves the server default
---extra-body JSON          extra request fields, e.g. '{"chat_template_kwargs": {"enable_thinking": false}}'
---context-window N         override the detected window
---timeout SECONDS          overall per-turn wall-clock timeout
---request-timeout SECONDS  per-HTTP-request timeout (default 120)
---sandbox                  isolate run_command (bubblewrap/Docker/Podman)
---init                     build .squishy/index.json + graph.json before the REPL
-```
-
-Use the sampling the model card recommends. For Gemma 4:
+`squishy --help` lists every flag. The useful ones for small models are
+`--small` (fewer tools, shorter replies), `--tools minimal|graph|shell` and
+`--sandbox` (bubblewrap, Docker or Podman; refuses to run without one). Use the
+sampling your model card recommends:
 
 ```bash
 squishy --temperature 1.0 --top-p 0.95 --top-k 64 \
-  --extra-body '{"chat_template_kwargs": {"enable_thinking": false}}'
+  --extra-body '{"chat_template_kwargs": {"enable_thinking": false}}'   # Gemma 4
 ```
 
-## Small models: context and loops
+## Built for small models
 
-squishy is tuned for 1-8B models on a laptop or a CPU, where two things go
-wrong: the context window fills up, and the model starts repeating itself.
+- **Context that lasts.** Old steps fold into a one-line-each ledger, with no
+  model call. A summary is only the fallback.
+- **Loop breaking.** Repeats are named in the tool result, sampling heats up,
+  and a run that stays stuck is stopped.
+- **Forgiving tool calls.** Calls written as plain text, or in another agent's
+  tool names, still run.
+- **Cheap code search.** `/init` builds a symbol index and code graph, with no
+  embeddings.
 
-**History is folded, not dropped.** Once the transcript passes 60% of the
-window, the oldest steps are folded into a short ledger the model reads as
-its own notes, one line per tool call with its outcome, down to 35%:
+## Python and git worker
 
+```python
+import asyncio
+from squishy.api import Squishy
+
+async def main() -> None:
+    async with Squishy(model="local-model", base_url="http://localhost:1234/v1") as sq:
+        result = await sq.run("Fix the failing test", working_dir="/path/to/repo")
+        print(result.final_text, result.files_edited)
+
+asyncio.run(main())
 ```
-My earlier steps, folded to keep the context small ...
-1. read_file(calc.py) → read lines 1-80
-2. run_command(pytest -q) → exit 1: 2 failed, 3 passed
-3. edit_file(calc.py) → error: old_str not found in calc.py
-4. run_command(pytest -q) → exit 1: 2 failed, 3 passed (×2)
-Repeated already: run_command(pytest -q) ×3. Do not repeat these again unless something changed.
-```
 
-No LLM call is made (small models summarise badly and pay for it twice), and
-between folds the prompt prefix does not change, so llama.cpp and vLLM reuse
-their prompt cache instead of re-reading the whole history every turn.
-Follow-up requests you typed survive verbatim. `--context trim` restores the
-old keep-the-last-N-messages window.
-
-**Loops are named in the tool result.** The loop guard uses the same detectors
-as [agent-loop-bench](https://github.com/pearsonkyle/agent-loop-bench): an
-identical call with an identical result three times, near-identical
-arguments, an A→B→A→B cycle, or a stretch of steps that all repeat earlier
-ones. Each detector checks the *result* as well as the call, so a retry that
-succeeds, a test run again after an edit, or paging through a file is never
-flagged. When one fires:
-
-1. the tool result carries a `[loop]` notice naming the calls and saying what
-   to do instead (from the third warning on, it also says the model may stop
-   and report what is blocking it);
-2. the next two requests sample 0.4 hotter, because agent-loop-bench found
-   temperature, not repetition or presence penalties, gets small models out
-   of loops;
-3. after six warnings with no new step in between, the run stops and hands
-   control back instead of spending the rest of the budget.
-
-**Replies that repeat themselves are cut off.** If a streamed reply, its
-reasoning or a tool call's arguments becomes the same span over and over,
-the request is stopped right away, only the part before the repetition is
-kept, and the run continues.
-
-**Tool calls written as text still run.** Small models served without a
-matching tool-call parser often answer with `{"name": "read_file",
-"arguments": {...}}` or `<tool_call>...</tool_call>` as plain text. Those are
-parsed when the name is one of the offered tools.
-
-## Repo index (`/init`)
-
-Type `/init` in the REPL (or pass `--init`) to build a hierarchical JSON
-index of the repo under `.squishy/index.json`. Inspired by PageIndex: no
-embeddings, no vector DB — just a tree that mirrors directories and files,
-plus top-level symbols extracted with `ast` (Python) or a regex fallback
-(JS/TS/Go/Rust/C/Java/Ruby/...).
-
-- Module docstrings and header comments become summaries for free.
-- Files without any docstring get one LLM-generated sentence each, capped
-  at `--index-concurrency` parallel calls and `max_tokens_per_index`
-  (default 100k total tokens).
-- Rebuilds are incremental: unchanged files reuse their prior summary by
-  file hash. Deleted files drop out; new files are summarized.
-- Pass `--no-summaries` to skip the LLM entirely (offline-friendly).
-Once an index exists, the `recall(query=...)` tool surfaces ranked
-matches (path + summary + line range) so the model can pick the right
-module without walking the tree. A compact index header is injected into
-the system prompt, and squishy nudges you when the index is stale.
-
-## Code graph (`/init`, Python)
-
-The same `/init` also writes `.squishy/graph.json`: every Python file,
-class, function and method, plus the `contains` / `imports` / `calls` /
-`inherits` edges between them, stored in both directions.
-
-The index answers *where does this live*. The graph answers the questions
-that otherwise cost a crawl:
-
-| Tool | Answers |
-|------|---------|
-| `explore(query)` | The symbol's source, its callers and callees, its subclasses, and its impact radius — in one call |
-| `impact_of(symbol)` | Everything that transitively depends on it, before you change shared code |
-| `repo_map()` | Every file with its classes and functions, for orientation |
-
-`recall` ranks by names and by docstring text together, so a description of
-behaviour works there too. When no symbol name matches, `explore` searches docstrings and identifier
-words instead ("which class detects a stream repeating itself"), shows the
-best match and names the others. Caller lists name production code and only
-count tests.
-
-`explore` is deliberately one strong tool rather than three weak ones: a
-single call covers the whole first phase of a bug fix. The graph tools stay
-out of the tool schema entirely when no graph exists, so the model is never
-offered a tool that can only answer "run /init first".
-
-`--tools graph` is a narrow profile — shell, file primitives and `explore`
-— for models that do better with a small schema.
-
-Command output too long for one result is saved in full to a temp file that the
-model can search or read, so it never has to rerun a command to see the rest.
-
-## Git worker
-
-`examples/git_worker.py` runs a task in a throwaway worktree and commits the
-result to a new branch, leaving your checkout alone:
+The API runs commands without asking. To get a reviewable branch instead of
+changes in your checkout, use the git worker (from a clone of this repo):
 
 ```bash
 python examples/git_worker.py ~/code/app "fix the failing test" \
     --branch agent/fix-test --check "pytest -q"
 ```
 
-Exit codes, sandboxing and limits: [getting started](docs/getting-started.md#git-worker).
-
-## Permission modes
-
-Three modes; Shift+Tab cycles the first two during a session:
-
-| Mode | Reads | Writes / Edits | Shell |
-|------|-------|----------------|-------|
-| `edits` *(default)* | auto | auto | asks first |
-| `yolo` | auto | auto | auto |
-| `bench` | auto | auto | auto, web tools removed (evaluation harnesses only) |
-
-Start with `--edits` or `--yolo`.
-
-## Python API
-
-`Squishy` is the programmatic surface — use it from scripts, tests, or benchmark harnesses:
-
-```python
-import asyncio
-from squishy.api import Squishy
-
-async def main():
-    async with Squishy(
-        model="local-model",
-        base_url="http://localhost:1234/v1",
-        permission_mode="yolo",
-        request_timeout=120.0,
-        max_retries=4,
-    ) as sq:
-        result = await sq.run(
-            "Fix the TypeError in app.py",
-            working_dir="/tmp/repo",
-            timeout=300,                 # overall task timeout
-            on_text=lambda chunk: print(chunk, end=""),
-            on_event=lambda ev: print(ev),   # structured lifecycle events
-        )
-        print(result.success, result.files_edited, result.turns_used)
-
-asyncio.run(main())
-```
-
-`TaskResult` fields: `success`, `final_text`, `turns_used`, `tokens_used`, `files_created`, `files_edited`, `commands_run`, `elapsed_s`, `error`, `messages`.
-
-Ergonomics:
-
-- **Config precedence** — connection defaults (`model`, `base_url`, `api_key`)
-  fall back to the same env vars the CLI uses (`SQUISHY_MODEL`,
-  `SQUISHY_BASE_URL`/`OPENAI_BASE_URL`, `SQUISHY_API_KEY`/`OPENAI_API_KEY`).
-  An explicit argument always wins.
-- **Per-run mode** — pass `permission_mode=` to `run()`/`chat()` to override the
-  facade's mode for a single call (e.g. plan one task, then execute the next).
-- **`on_text`** — streamed assistant text chunks. May be sync or async;
-  exceptions are logged, not swallowed.
-- **`on_event`** — structured lifecycle events as dicts: `{"type": "turn",
-  "turn": n}`, `{"type": "tool", "name", "args", "success"}`, `{"type": "done",
-  "success", "turns"}`. May be sync or async.
-
-### Error model
-
-Typed exceptions from `squishy.errors`:
-
-- `LLMError` — LLM call failed after retries (connection / timeout / 5xx / rate-limit exhaustion).
-- `AgentTimeout` — overall task timeout exceeded.
-- `AgentCancelled` — caller cancelled the task.
-- `BenchError` — benchmark harness setup/execution error.
-
-## Benchmarks
-
-How squishy's pass rate, turns and token use compare with Pi, OpenCode,
-mini-swe-agent and goose on the same local model: [docs/benchmarks.md](docs/benchmarks.md).
-
-`squishy-bench` runs SWE-bench instances or Terminal-bench tasks concurrently with a live LLM.
-
-### SWE-bench
-
-```bash
-squishy-bench swe \
-  --instances SWE-bench_Lite.jsonl \
-  --model local-model \
-  --model-name squishy-local \
-  --output predictions.jsonl \
-  --workspace-root ./_swe_workspaces \
-  --concurrency 4 \
-  --task-timeout 900
-```
-
-Emits a predictions JSONL compatible with the upstream SWE-bench harness:
-
-```bash
-python -m swebench.harness.run_evaluation \
-  --predictions_path predictions.jsonl \
-  --dataset_name princeton-nlp/SWE-bench_Lite
-```
-
-The bench prompt uses an **action-biased workflow**: the agent is instructed
-to attempt an `edit_file` fix within its first 5 tool calls rather than
-spending excessive turns on exploration. Stuck detection nudges the agent
-after 3 turns with no file mutations.
-
-### Terminal-bench
-
-Tasks adapted from [Terminal-Bench 2.0](https://github.com/harbor-framework/terminal-bench)
-(file ops, data processing, regex, algorithmic puzzles, etc.).
-
-Task schema (JSONL or JSON array):
-
-```json
-{
-  "id": "task-001",
-  "description": "Create fib.py that prints fib(10).",
-  "setup": ["pip install -q pytest"],
-  "verify": "python fib.py | grep -q '^55$'",
-  "files": {"README.md": "..."},
-  "timeout": 300
-}
-```
-
-A curated mini set (`terminal_bench_mini.jsonl`, 8 tasks) is included for quick
-validation:
-
-```bash
-squishy-bench term \
-  --tasks terminal_bench_mini.jsonl \
-  --model qwen-3-coder \
-  --base-url http://vadc-dla17:10200/v1 \
-  --api-key sk-no-key-required \
-  --output results.jsonl \
-  --concurrency 1
-```
-
-Each task runs in a fresh temp workspace, the verify shell is scored pass/fail
-by exit code, and results include the transcript, setup/verify
-command output, and a workspace snapshot.
-
-### Custom harness
-
-`squishy.bench.runner.run_batch` gives you an async batch runner with bounded concurrency, per-task timeout, and a streaming JSONL writer — use it to build your own harness over the `Squishy` facade.
-
-## Tools
-
-| Tool | Purpose |
-|------|---------|
-| `read_file` | Read with offset/limit |
-| `write_file` | Full-file write (new files only — change existing files with `edit_file`) |
-| `edit_file` | Exact-string replacement with unified-diff preview |
-| `list_directory` | Gitignore-aware listing |
-| `search_files` | Regex search via ripgrep if available, Python `re` otherwise |
-| `glob_files` | Recursive file finding by glob pattern (e.g. `**/*.py`) |
-| `recall` | Ranked lookup in the `/init` index — path, lines, summary |
-| `explore` | One-call code answer from the `/init` graph — source, callers, callees, impact |
-| `impact_of` | Everything that transitively depends on a symbol |
-| `repo_map` | Every file with its classes and functions |
-| `run_command` | Shell execution, isolated with `--sandbox` (refused if no backend works) |
-| `undo_edit` | Revert the last edit to a file |
-| `save_note` | Persist key-value notes across conversation turns |
-| `show_diff` | Display current workspace changes as a unified diff |
-| `fetch_url` | Fetch a web page (not available in `bench` mode) |
-
-## Staying on track with small models
-
-- **Feedback in the tool result.** Hints about repeats, temporary errors,
-  unedited probing and the turn budget ride on the result of the call that
-  earned them, not on injected messages.
-- **Loop detection** (`loopguard.py`): exact and near repeats, cycles and
-  stagnation add a `[loop]` note, raise the temperature for the next requests,
-  and stop the run after `loop_abort_streak` findings with no new step. A
-  repeating stream is cut off (`degenerate.py`).
-- **Folded history** (default `context_strategy="fold"`): past 60% of the
-  window, old steps collapse into a one-line-per-call ledger without a model
-  call. `--context trim` keeps the last N messages instead.
-- **LLM compaction** above 70% of the window, only if folding was not enough.
-  Both thresholds count tool definitions and the server's own token count.
-- **Error limit:** 8 consecutive tool failures stop the run.
-- **Tool output** that has to be cut keeps its head and tail, and shell output
-  is saved in full to a file the model can search.
-- **Sandbox** for `run_command` with `--sandbox`: bubblewrap, Docker or Podman,
-  and an error if none works ([details](docs/getting-started.md#sandbox)).
-
-## Async + retries
-
-- Every module is fully async (`asyncio`). The REPL uses `prompt_toolkit.PromptSession.prompt_async`; tools call `asyncio.create_subprocess_exec`; the client is `openai.AsyncOpenAI`.
-- Transient LLM errors (timeout, connection reset, 429, 5xx) are retried with exponential backoff via `tenacity`. The SDK's built-in retries are disabled to avoid double-counting.
-- Task-level `asyncio.timeout` wraps each user turn; `CancelledError` is re-raised as `AgentCancelled` for clean caller semantics.
-
-## Tests
+## Development
 
 ```bash
 pip install -e '.[dev]'
 pytest -q
 ```
 
-The tests cover the tools, agent loop, loop steering, context folding,
-permissions, index and graph, benchmarks and the API. Smoke tests that hit a
-real endpoint are marked `@pytest.mark.smoke` and skipped by default.
-
-## Layout
-
-```
-squishy/
-  api.py            # Squishy facade (programmatic API)
-  cli.py            # interactive CLI and one-shot mode
-  agent.py          # async agent loop
-  agent_dispatch.py # tool dispatch and display
-  agent_state.py    # TaskResult, loop state, message helpers
-  agent_safety.py   # capped system nudges
-  goal.py           # /goal: work until a check passes
-  repl_input.py     # tab completion
-  loopguard.py      # loop detection
-  degenerate.py     # repeating-stream detection
-  client.py         # OpenAI-compatible client + retries
-  sandbox.py        # bubblewrap / Docker / Podman isolation
-  config.py         # env vars, permission modes, tuning knobs
-  context.py        # system prompt, history folding and compaction
-  tool_restrictions.py  # per-mode tool allowlists
-  tool_aliases.py   # other harnesses' tool names mapped to ours
-  tools/            # filesystem, shell, graph, recall, web, output spill
-  index/            # /init file and symbol index
-  graph/            # code graph and text search
-  mcp/              # MCP client
-  bench/            # SWE-bench and Terminal-bench runners
-examples/
-  git_worker.py     # run a task in a throwaway worktree, commit to a branch
-tests/              # pytest suite
-```
-
 ## License
 
-MIT License. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).
