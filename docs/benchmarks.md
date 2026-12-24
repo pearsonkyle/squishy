@@ -6,41 +6,39 @@ Gemma 4 E4B Coder IQ4_XS (one weights file for every run). Settings match Pi's
 published run: temperature 1.0, top_p 0.95, top_k 64, no penalties, thinking
 off, 40 turns, 16k reply cap. Measured December 2026.
 
-| | Pi (published) | squishy 0.4 | OpenCode 1.19.6 | mini-swe-agent 3.1.0 | goose 1.64.0 |
+| | Pi (published) | squishy 0.5.0 | OpenCode 1.19.6 | mini-swe-agent 3.1.0 | goose 1.64.0 |
 |---|---|---|---|---|---|
-| pass | 28/48 (58%) | **32/48 (67%)** | 23/48 (48%) | 11/48 (23%) | 22/48 (46%) |
+| pass | 28/48 (58%) | **31/48 (65%)** | 23/48 (48%) | 11/48 (23%) | 22/48 (46%) |
 | stuck in a loop | 0 | 0 | 0 | 0 | 0 |
-| turns, median / mean | 6 / 6.8 | 5 / 6.4 | 6 / 5.5 | 7 / 7.0 | 6 / 6.5 |
+| turns, median / mean | 6 / 6.8 | 5 / 5.8 | 6 / 5.5 | 7 / 7.0 | 6 / 7.0 |
 | tool calls, median | 5 | 4 | 5 | 5 | 5 |
-| context at start, median tokens | 1,356 | 1,538 | 6,521 | 857 | 3,407 |
-| peak context, median / max tokens | 2,236 / 33,575 | 2,536 / 17,407 | 7,616 / 42,238 | 2,236 / 8,006 | 4,392 / 8,910 |
-| output tokens, all runs | 24.1k | 24.0k | 22.4k | 34.4k | 26.9k |
-| prompt tokens per attempt, median | not published | 11.6k | 42.9k | 10.8k | 22.8k |
-| prompt tokens, all 48 attempts | not published | 0.90M | 2.09M | 0.62M | 1.29M |
-| time per attempt, median (same CPU) | GPU, not comparable | 106 s | 234 s | 108 s | 96 s |
+| context at start, median tokens | 1,356 | 1,556 | 6,521 | 857 | 1,382 |
+| peak context, median / max tokens | 2,236 / 33,575 | 2,567 / 18,145 | 7,616 / 42,238 | 2,236 / 8,006 | 2,328 / 4,892 |
+| output tokens, all runs | 24.1k | 24.4k | 22.4k | 34.4k | 26.5k |
+| prompt tokens per attempt, median | not published | 11.9k | 42.9k | 10.8k | 11.2k |
+| prompt tokens, all 48 attempts | not published | 0.85M | 2.09M | 0.62M | 0.72M |
+| time per attempt, median (same CPU) | GPU, not comparable | 106 s | 234 s | 108 s | 95 s |
 
 ## How to read it
 
 - A harness's fixed cost (system prompt and tool schemas) is paid on **every
   turn**, because the whole transcript is resent. That is why OpenCode's
-  start context, about 4x squishy's, turns into 2.3x the total prompt tokens.
-- The squishy column predates three small fixes in 0.4.0 (single-file search,
-  the missing-input rule, removal of a step nudge). On the three tasks they
-  touch, the released code scored no worse.
+  start context, about 4x squishy's, turns into 2.5x the total prompt tokens.
+- squishy 0.4 passed 32/48 on the same setup. The one-pass difference from
+  0.5.0 is noise; 0.5.0 sent slightly fewer prompt tokens (0.85M against 0.90M).
 - mini-swe-agent's low score is mostly one failure: a run may only end with a
   special submit command, and Gemma finishes in prose. 33 of 48 runs ended
   that way. Counting the runs whose workspace was already right gives 19/48.
 - With 3 samples per task, a gap of one or two passes between two harnesses is
   noise.
-- goose ran with its default extensions (17 tools). The `goose` harness now in
-  agent-loop-bench loads only the developer extension, so it will not reproduce
-  this column; that leaner setup has not been measured here and could score
-  differently.
-- goose's failures were the model's own: repeating an edit that changed
-  nothing, stopping after one temporary error, or ending on "next I
-  would...". squishy's lead over it is
-  mostly the flaky-check, tab-edit and red-herring tasks (3/3 against 0/3)
-  and twelve-files (3/3 against 1/3).
+- goose runs with its developer extension only, which is how the `goose`
+  harness in agent-loop-bench starts it. An earlier run with goose's default
+  extensions (17 tools) also passed 22/48, starting at 3,407 tokens and sending
+  1.29M prompt tokens.
+- squishy's lead over goose is mostly the flaky-check and tab-edit tasks (3/3
+  against 0/3), red-herring (2/3 against 0/3) and twelve-files (3/3 against
+  1/3). goose did better on codec-python, table-bash and contradiction, by one
+  pass each.
 - One OpenCode attempt overflowed a 64k server context. Rerunning that task's
   three attempts at 128k gave the same score.
 
