@@ -2,13 +2,17 @@
 
 Minimal local-LLM coding agent. OpenAI-compatible.
 
-A small async Python CLI + library that turns any OpenAI-compatible endpoint (LM Studio, vLLM, llama.cpp with `--api`) into a tool-calling coding assistant. 13 tools, one agent loop, no Docker stack, no Go proxy. Ships with SWE-bench and Terminal-bench harnesses.
+A small async Python CLI + library that turns any OpenAI-compatible endpoint (LM Studio, vLLM, llama.cpp with `--api`) into a tool-calling coding assistant. 15 tools, one agent loop, no Docker stack, no Go proxy. Ships with SWE-bench and Terminal-bench harnesses.
+
+![squishy finding and fixing a failing test](docs/images/cli-fix-a-test.png)
+
+New here? **[Getting started](docs/getting-started.md)** covers installing,
+model servers, the command line, the Python API and the git worker.
 
 ## Install
 
 ```bash
-cd squishy
-pip install -e .
+pip install git+https://github.com/pearsonkyle/squishy
 ```
 
 Python 3.11+.
@@ -172,6 +176,18 @@ offered a tool that can only answer "run /init first".
 Command output too long for one result is saved in full to a temp file that the
 model can search or read, so it never has to rerun a command to see the rest.
 
+## Git worker
+
+`examples/git_worker.py` runs a task in a throwaway worktree and commits the
+result to a new branch, leaving your checkout alone:
+
+```bash
+python examples/git_worker.py ~/code/app "fix the failing test" \
+    --branch agent/fix-test --check "pytest -q"
+```
+
+Exit codes, sandboxing and limits: [getting started](docs/getting-started.md#git-worker).
+
 ## Permission modes
 
 Three modes; Shift+Tab cycles the first two during a session:
@@ -204,7 +220,6 @@ async def main():
             "Fix the TypeError in app.py",
             working_dir="/tmp/repo",
             timeout=300,                 # overall task timeout
-            permission_mode="edits",     # per-run override of the facade default
             on_text=lambda chunk: print(chunk, end=""),
             on_event=lambda ev: print(ev),   # structured lifecycle events
         )

@@ -326,6 +326,12 @@ from goose. Without it the dropped middle could only be had by running the
 command again. The file name is a content hash, or every repeat would look
 new to the loop guard.
 
+### Examples
+
+`examples/git_worker.py` is user-facing and covered by
+`tests/test_git_worker.py`. It restores the worktree's `.git` link before every
+git command of its own and commits with hooks off: the agent can write both.
+
 ### Bench harnesses
 
 - **SWE-bench** (`bench/swebench.py`): clones repo, runs install commands, builds prompt with problem statement + failing tests + optional index recall, runs agent, captures `git diff` as patch.
