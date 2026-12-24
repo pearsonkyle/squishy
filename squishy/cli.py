@@ -12,21 +12,25 @@ import contextlib
 import json
 import os
 import sys
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
 from prompt_toolkit import PromptSession
 from prompt_toolkit.formatted_text import FormattedText
+from prompt_toolkit.history import FileHistory, History, InMemoryHistory
 from prompt_toolkit.key_binding import KeyBindings
 
-from squishy.agent import Agent
+from squishy.agent import Agent, TaskResult
 from squishy.async_input import ModeCycler
 from squishy.client import LOCAL_ENDPOINTS, Client, probe_endpoints
 from squishy.config import Config
-from squishy.context import context_breakdown
 from squishy.display import MODE_COLORS, Display, Stats, context_meter, fmt_tokens
 from squishy.errors import AgentCancelled, AgentTimeout, LLMError, SandboxUnavailable
 from squishy.file_browser import format_reference_list, inject_references_with_missing
+from squishy.goal import CheckResult, Goal, check_runner, parse_goal, pursue
+from squishy.repl_input import SquishyCompleter
 from squishy.sandbox import detect_backend
 from squishy.session import (
     create_session,
@@ -132,6 +136,8 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     run.add_argument("--message", "-m", help="Non-interactive: send one message, print result, exit")
     run.add_argument("--edits", action="store_true", help="Start in edits mode (default; asks before shell)")
     run.add_argument("--yolo", action="store_true", help="Start in yolo mode (no prompts)")
+    run.add_argument("--goal", help="One-shot: work toward this until --check passes")
+    run.add_argument("--check", help="Shell command that decides whether --goal is met")
     run.add_argument("--timeout", type=float, default=None, help="Task timeout in seconds")
     run.add_argument("--sandbox", action="store_true", help="Isolate shell commands (bubblewrap, Docker or Podman)")
     run.add_argument("--no-sandbox", action="store_true", help="Run shell commands directly (default)")
@@ -146,7 +152,15 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     sess.add_argument("--resume", metavar="UUID", help="Resume a previous session by UUID")
     sess.add_argument("--session-dir", help="Session storage directory (env SQUISHY_SESSION_DIR)")
     sess.add_argument("--no-sessions", action="store_true", help="Disable session persistence")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.check and args.goal is None:
+        p.error("--check needs --goal")
+    if args.goal is not None:
+        if not args.goal.strip():
+            p.error("--goal needs an objective")
+        if args.message:
+            p.error("use either -m or --goal")
+    return args
  
  
 def _user_configured_model(args: argparse.Namespace) -> bool:
@@ -255,20 +269,73 @@ def _build_config(args: argparse.Namespace) -> Config:
     return cfg
  
  
-def _bottom_toolbar(cfg: Config, display: Display):
+def _bottom_toolbar(cfg: Config, display: Display, goal: Callable[[], str]):
     def _render():
         color = MODE_COLORS.get(cfg.permission_mode, "ansigray")
         s = display.stats
         meter = context_meter(s.context_tokens, s.context_window, width=8)
+        text = goal()
+        if len(text) > 30:
+            text = text[:29] + "…"
+        pinned = f"  ·  goal: {text}" if text else ""
         return FormattedText([
             ("", " "),
             (f"class:{color}", f"[{cfg.permission_mode}]"),
-            ("", f"  ctx {meter}  ·  /help  ·  shift-tab: mode  ·  ctrl-j: newline  ·  ctrl-d: exit"),
+            ("", f"  ctx {meter}{pinned}  ·  /help  ·  shift-tab: mode"),
         ])
 
     return _render
- 
- 
+
+
+def _history() -> History:
+    """Up-arrow recall across sessions, in memory if the file cannot be made."""
+    path = Path.home() / ".squishy" / "history"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch(mode=0o600)
+    except OSError:
+        return InMemoryHistory()
+    return FileHistory(str(path))
+
+
+async def _handle_goal(
+    arg: str, cfg: Config, agent: Agent, display: Display, timeout: float | None,
+) -> bool | None:
+    """``/goal``: show, clear, or pursue a goal. Returns whether it was met."""
+    if not arg:
+        current = agent.tool_ctx.notes.get("goal")
+        display.info(f"goal: {current}" if current else "no goal set")
+        return None
+    if arg == "clear":
+        agent.pin_goal(None)
+        display.info("goal cleared")
+        return None
+    return await _pursue_goal(parse_goal(arg), cfg, agent, display, timeout)
+
+
+async def _pursue_goal(
+    goal: Goal, cfg: Config, agent: Agent, display: Display, timeout: float | None,
+) -> bool | None:
+    agent.pin_goal(goal.text)
+
+    async def run_agent(prompt: str) -> TaskResult:
+        return await agent.run(prompt, timeout=timeout)
+
+    def on_check(round_no: int, result: CheckResult) -> None:
+        state = "passed" if result.passed else "failed"
+        display.info(f"◎ goal check {round_no}/{goal.max_rounds} {state}: {goal.check}")
+
+    outcome = await pursue(goal, run_agent, check_runner(cfg), on_check)
+    if outcome.met:
+        display.info(f"◎ goal met after {outcome.rounds} round(s)")
+        agent.pin_goal(None)
+    elif outcome.met is False:
+        display.warn(f"goal not met: {outcome.reason}. It stays set; /goal clear drops it.")
+    else:
+        display.info("◎ goal pinned; add --check <command> to keep going until it passes")
+    return outcome.met
+
+
 def _prompt_text(cfg: Config) -> FormattedText:
     color = MODE_COLORS.get(cfg.permission_mode, "ansigray")
     return FormattedText([(f"class:{color}", f"[{cfg.permission_mode}] "), ("", "> ")])
@@ -295,6 +362,9 @@ async def _amain() -> None:
     client = _make_client(cfg, args)
 
     try:
+        await client.wait_until_loaded(
+            on_wait=lambda: display.info("waiting for the model server to load…")
+        )
         # Discover the endpoint's model list (also picks up context_window).
         # Only adopt the discovered name when the user hasn't explicitly
         # configured a model — otherwise the banner would show a different
@@ -405,6 +475,25 @@ async def _amain() -> None:
             return lowered in ("y", "yes")
 
  
+        if args.goal:
+            # Exit status is the answer, so CI can use it: 0 met, 1 not.
+            interactive = sys.stdin.isatty()
+            agent = Agent(
+                cfg, client, display, prompt_fn=prompt_fn if interactive else None,
+                session_id=_create_session_for_agent(cfg, cfg.model, display),
+            )
+            try:
+                met = await _pursue_goal(
+                    Goal(args.goal.strip(), args.check), cfg, agent, display,
+                    args.timeout,
+                )
+            except (AgentTimeout, AgentCancelled, KeyboardInterrupt) as e:
+                display.error(str(e) or "cancelled")
+                raise SystemExit(1) from None
+            if met is False:
+                raise SystemExit(1)
+            return
+
         if args.message:
             # -m is a one-shot ("send one message, print result, exit"). Only
             # wire the interactive approval prompt when stdin is a real TTY —
@@ -568,9 +657,16 @@ async def _interactive(cfg, client, display, prompt_fn, timeout, *, resume_id: s
         display.mode_changed(new_mode)
         event.app.invalidate()
 
+    goal_of: list[Agent] = []  # the live agent, for the toolbar
     session: PromptSession[str] = PromptSession(
         key_bindings=kb,
-        bottom_toolbar=_bottom_toolbar(cfg, display),
+        bottom_toolbar=_bottom_toolbar(
+            cfg, display,
+            lambda: goal_of[-1].tool_ctx.notes.get("goal", "") if goal_of else "",
+        ),
+        completer=SquishyCompleter(cfg.working_dir),
+        complete_while_typing=True,
+        history=_history(),
     )
 
     # Resume or create initial agent.
@@ -602,12 +698,22 @@ async def _interactive(cfg, client, display, prompt_fn, timeout, *, resume_id: s
         if session_id:
             display.info(f"[session] {session_id[:12]}…")
 
+    interrupted = False
     while True:
+        goal_of[:] = [current_agent]
         try:
             line = await session.prompt_async(lambda: _prompt_text(cfg))
-        except (EOFError, KeyboardInterrupt):
+        except EOFError:
             display.info("bye.")
             return
+        except KeyboardInterrupt:
+            if interrupted:
+                display.info("bye.")
+                return
+            interrupted = True
+            display.info("press ctrl-c again or ctrl-d to exit")
+            continue
+        interrupted = False
  
         line = line.strip()
         if not line:
@@ -639,6 +745,8 @@ async def _interactive(cfg, client, display, prompt_fn, timeout, *, resume_id: s
         if line == "/help":
             display.info(
                 "  /help                     — show this help\n"
+                "  /goal <text> [--check cmd]— work until the check passes\n"
+                "  /goal, /goal clear        — show or drop the goal\n"
                 "  /mode <edits|yolo>        — switch permission mode\n"
                 "  /status                   — show current config\n"
                 "  /context                  — what is filling the context window\n"
@@ -674,11 +782,15 @@ async def _interactive(cfg, client, display, prompt_fn, timeout, *, resume_id: s
                 display.info(f"[session] {session_id[:12]}…")
             continue
         if line == "/status":
-            display.status(cfg.permission_mode)
+            display.status(
+                cfg.permission_mode, model=display.model or cfg.model,
+                base_url=cfg.base_url, sandbox=cfg.use_sandbox, tools=cfg.tool_profile,
+                goal=current_agent.tool_ctx.notes.get("goal", ""),
+            )
             continue
         if line == "/context":
             display.context_panel(
-                context_breakdown(current_agent.messages),
+                current_agent.context_rows(),
                 display.stats.context_window, cfg.context_strategy,
                 cfg.fold_high, cfg.fold_low,
             )
@@ -764,12 +876,23 @@ async def _interactive(cfg, client, display, prompt_fn, timeout, *, resume_id: s
                     display.warn(f"no session matching '{export_id}'")
                     continue
             try:
-                from pathlib import Path
                 out_path = Path(cfg.session_dir) / f"{export_id[:12]}_training.jsonl"
                 export_training_to_file(export_id, out_path, root=cfg.session_dir)
                 display.info(f"[export] {out_path}")
             except Exception as e:  # noqa: BLE001
                 display.error(f"export failed: {e}")
+            continue
+        if line == "/goal" or line.startswith("/goal "):
+            try:
+                async with cycler:
+                    await _handle_goal(line[5:].strip(), cfg, current_agent, display, timeout)
+            except ValueError as e:
+                display.warn(f"{e} (usage: /goal <text> [--check <command>])")
+            except AgentTimeout as e:
+                display.error(str(e))
+            except (AgentCancelled, KeyboardInterrupt, asyncio.CancelledError):
+                display.flush_streaming_text()
+                display.warn("goal interrupted; it stays set")
             continue
         if line == "/":
             display.warn("empty slash command — type /help for the list")

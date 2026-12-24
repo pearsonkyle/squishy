@@ -12,10 +12,11 @@ import contextlib
 import json
 import logging
 import re
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
- 
+
 import httpx
 from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI, RateLimitError
 from tenacity import (
@@ -24,10 +25,10 @@ from tenacity import (
     stop_after_attempt,
     wait_exponential,
 )
- 
+
 from squishy.degenerate import RepetitionWatch
 from squishy.errors import LLMError
- 
+
 log = logging.getLogger("squishy.client")
  
 TRANSIENT_ERRORS: tuple[type[Exception], ...] = (
@@ -188,6 +189,32 @@ class Client:
         except Exception as e:  # noqa: BLE001
             log.debug("health check failed: %s", e)
             return False
+
+    async def wait_until_loaded(
+        self, *, timeout: float = 600.0, interval: float = 2.0,
+        on_wait: Callable[[], None] | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        """Block while a llama.cpp server says it is still loading its model.
+
+        It answers 503 "Loading model" for minutes on a cold disk; treating
+        that as an unreachable endpoint gave the wrong model name and window.
+        """
+        url = self.base_url.rstrip("/").removesuffix("/v1") + "/health"
+        deadline = time.monotonic() + timeout
+        waiting = False
+        async with httpx.AsyncClient(timeout=5.0, transport=transport) as http:
+            while time.monotonic() < deadline:
+                try:
+                    reply = await http.get(url)
+                except httpx.HTTPError:
+                    return
+                if reply.status_code != 503 or "loading" not in reply.text.lower():
+                    return
+                if not waiting and on_wait is not None:
+                    on_wait()
+                waiting = True
+                await asyncio.sleep(interval)
 
     async def discover_context_window(
         self, *, timeout: float = 5.0, transport: httpx.AsyncBaseTransport | None = None,

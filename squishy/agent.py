@@ -20,6 +20,7 @@ tool result instead of arriving as an out-of-band user message.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
@@ -44,16 +45,17 @@ from squishy.config import Config
 from squishy.context import (
     build_system_prompt,
     compact_messages,
+    context_breakdown,
     detect_project,
+    estimate_message_tokens,
     fold_history,
     normalize_messages,
     trim_history,
 )
-from squishy.display import Display, estimate_tokens
+from squishy.display import Display, estimate_tokens, fmt_tokens
 from squishy.errors import AgentCancelled, AgentTimeout, LLMError
 from squishy.graph import has_graph
 from squishy.index.store import has_index
-from squishy.tokens import estimate_message_tokens
 from squishy.tool_aliases import normalize_call
 from squishy.tools import PromptFn, ToolContext, openai_schemas
 from squishy.tools.scratchpad import render_notes
@@ -99,6 +101,8 @@ class Agent:
     # discarding the in-progress transcript and turn_log.
     _active_st: LoopState | None = field(init=False, default=None)
     _active_turn: int = field(init=False, default=0)
+    # Request tokens the message estimate misses (tool definitions, tokenizer).
+    _uncounted_tokens: int = field(init=False, default=0)
     # Streaming hold-back state (see `_on_text`).
     _stream_hold: bool | None = field(init=False, default=None)
     _stream_buf: str = field(init=False, default="")
@@ -554,24 +558,7 @@ class Agent:
                     st.problem_files = extract_problem_files(str(msg.get("content", "")))
                     break
 
-        # The schema is built once and never changes. Recomputing it per turn
-        # only ever served gates that withdrew tools mid-run, and withdrawal
-        # does not work: a model keeps calling a tool from its history after
-        # it leaves the schema. A stable schema also keeps the prompt prefix
-        # byte-identical turn over turn, so the server's prefix cache stays warm.
-        _has_idx = has_index(self.config.working_dir)
-        _has_graph = has_graph(self.config.working_dir)
-        # `recall` is added back on top of a narrow profile when an index
-        # exists. The graph tools are not: `graph` already lists `explore`,
-        # `standard` shows them all, and quietly widening `minimal` would make
-        # the two profiles incomparable in exactly the A/B this repo runs.
-        schemas = openai_schemas(
-            self.config.permission_mode,
-            profile=self.config.tool_profile,
-            extra_tools=frozenset({"recall"}) if _has_idx else frozenset(),
-            has_index=_has_idx,
-            has_graph=_has_graph,
-        )
+        schemas = self._tool_schemas()
 
         for turn in range(1, self.config.max_turns + 1):
             self._active_turn = turn
@@ -614,35 +601,7 @@ class Agent:
             # Compaction + trim. Uses the *effective* window so endpoints that
             # don't advertise context_length still get compaction and dynamic
             # history sizing.
-            ctx = self._context_window()
-            did_compact = False
-            if ctx > 0:
-                compacted_msgs = await compact_messages(
-                    self.messages, self.client,
-                    context_limit=ctx,
-                    threshold=self.config.compaction_threshold,
-                )
-                if len(compacted_msgs) < len(self.messages):
-                    did_compact = True
-                self.messages[:] = compacted_msgs
-            if ctx > 0 and self.config.context_strategy == "fold":
-                # Token-bounded, and what is dropped becomes a step ledger
-                # instead of a hole: a model that cannot see it already ran a
-                # command runs it again, which is a loop the harness made.
-                self.messages[:] = fold_history(
-                    self.messages,
-                    high_tokens=int(ctx * self.config.fold_high),
-                    low_tokens=int(ctx * self.config.fold_low),
-                )
-            else:
-                # Dynamic history sizing: scale with the model's context window
-                # so 128k models keep more history than 32k models.
-                if ctx > 0:
-                    dyn_max = max(10, min(60, ctx // 4096))
-                    hist_cap = max(self.config.max_history_messages, dyn_max)
-                else:
-                    hist_cap = self.config.max_history_messages
-                self.messages[:] = trim_history(self.messages, max_messages=hist_cap)
+            did_compact = await self._bound_history()
             self._last_persisted_idx = len(self.messages)
             self._full_log_idx = len(self.messages)
 
@@ -701,6 +660,10 @@ class Agent:
                     on_retry=self._on_client_retry, **extra,
                 )
                 self._end_stream(completion)
+                if completion.prompt_tokens:
+                    self._uncounted_tokens = completion.prompt_tokens - (
+                        estimate_message_tokens(self.messages)
+                    )
             except LLMError as e:
                 if self.display:
                     self.display.flush_streaming_text()
@@ -912,6 +875,92 @@ class Agent:
                 note="raise the cap with --max-turns, or say \"continue\" to resume",
             )
         return self._build_result(st, success=False, error=msg, turn=self.config.max_turns)
+
+    async def _bound_history(self) -> bool:
+        """Keep the transcript inside the window; True if a summary replaced it.
+
+        Folding is free and deterministic, so it goes first. The model summary
+        is the safety valve for what folding cannot shrink.
+        """
+        ctx = self._context_window()
+        # Tool definitions fill the window too: thresholds are shares of the
+        # whole request, so messages get what the definitions leave.
+        # The server's count of the last request beats the 4-chars-a-token
+        # estimate, so use whichever says more is taken.
+        tools = max(self._schema_tokens(), self._uncounted_tokens) if ctx > 0 else 0
+        tools = min(tools, ctx // 2)
+        before = estimate_message_tokens(self.messages)
+        fold = ctx > 0 and self.config.context_strategy == "fold"
+        if fold:
+            # What is dropped becomes a step ledger instead of a hole: a model
+            # that cannot see it already ran a command runs it again.
+            self.messages[:] = fold_history(
+                self.messages,
+                high_tokens=max(ctx // 4, int(ctx * self.config.fold_high) - tools),
+                low_tokens=max(ctx // 8, int(ctx * self.config.fold_low) - tools),
+            )
+        summarised = False
+        if ctx > 0:
+            threshold = self.config.compaction_threshold
+            compacted = await compact_messages(
+                self.messages, self.client,
+                context_limit=max(ctx // 2, ctx - int(tools / threshold)),
+                threshold=threshold,
+            )
+            summarised = len(compacted) < len(self.messages)
+            self.messages[:] = compacted
+        if not fold:
+            # Dynamic history sizing: 128k models keep more than 32k models.
+            hist_cap = self.config.max_history_messages
+            if ctx > 0:
+                hist_cap = max(hist_cap, max(10, min(60, ctx // 4096)))
+            self.messages[:] = trim_history(self.messages, max_messages=hist_cap)
+        after = estimate_message_tokens(self.messages)
+        if self.display is not None and after < before and (fold or summarised):
+            how = "summarised" if summarised else "folded"
+            self.display.info(
+                f"↯ context {how}: {fmt_tokens(before)} → {fmt_tokens(after)} tokens"
+            )
+        return summarised
+
+    def _tool_schemas(self) -> list[dict[str, Any]]:
+        """The tool definitions sent with every request."""
+        # The schema is built once and never changes. Recomputing it per turn
+        # only ever served gates that withdrew tools mid-run, and withdrawal
+        # does not work: a model keeps calling a tool from its history after
+        # it leaves the schema. A stable schema also keeps the prompt prefix
+        # byte-identical turn over turn, so the server's prefix cache stays warm.
+        _has_idx = has_index(self.config.working_dir)
+        _has_graph = has_graph(self.config.working_dir)
+        # `recall` is added back on top of a narrow profile when an index
+        # exists. The graph tools are not: `graph` already lists `explore`,
+        # `standard` shows them all, and quietly widening `minimal` would make
+        # the two profiles incomparable in exactly the A/B this repo runs.
+        return openai_schemas(
+            self.config.permission_mode,
+            profile=self.config.tool_profile,
+            extra_tools=frozenset({"recall"}) if _has_idx else frozenset(),
+            has_index=_has_idx,
+            has_graph=_has_graph,
+        )
+
+    def context_rows(self) -> list[tuple[str, int]]:
+        """What fills the window, tool definitions included, largest first."""
+        rows = context_breakdown(self.messages)
+        rows.append(("tool definitions", self._schema_tokens()))
+        return sorted(rows, key=lambda kv: -kv[1])
+
+    def _schema_tokens(self) -> int:
+        return len(json.dumps(self._tool_schemas())) // 4
+
+    def pin_goal(self, text: str | None) -> None:
+        """Keep the goal in every request, through folding and summaries."""
+        if text is None:
+            self.tool_ctx.notes.pop("goal", None)
+            self.tool_ctx.reserved_note_keys.discard("goal")
+            return
+        self.tool_ctx.notes["goal"] = text
+        self.tool_ctx.reserved_note_keys.add("goal")
 
     def fold_now(self) -> tuple[int, int]:
         """Fold history down to the low-water mark now (``/compact``).

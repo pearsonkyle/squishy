@@ -119,7 +119,10 @@ tool result instead (see "Edit pressure lives in the tool result").
 3. **`compact_messages`**: LLM summary at >70% usage, the safety valve for a
    single huge recent message. Rarely fires under fold.
 
-`/context` shows `context_breakdown()` and `/compact` calls `Agent.fold_now()`.
+`/context` shows `Agent.context_rows()` and `/compact` calls `Agent.fold_now()`.
+The order in `Agent._bound_history` matters: fold first, summarise only what
+folding cannot shrink. Thresholds are shares of the whole request, so the tool
+definitions (or the server's reported prompt tokens, if higher) come off them.
 The toolbar meter is `Display.stats.context_tokens` -- the size of the latest
 request, not the cumulative token count (which said nothing about fill).
 
@@ -171,6 +174,12 @@ alone, ~420). A profile shapes the
 schema only -- it adds no refusal path, and `tool_aliases.py` maps foreign tool
 vocabularies (bash, str_replace, file_path) onto the canonical names, so a model
 trained on another harness is never penalized.
+
+### Goals
+
+`goal.py`: `/goal` and `--goal` run agent rounds until the `--check` command
+exits 0. The check is the only judge. The goal is pinned in `tool_ctx.notes`
+so folding and summaries keep it.
 
 ### Sandbox
 

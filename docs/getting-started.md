@@ -98,6 +98,8 @@ In the REPL:
 | | |
 |---|---|
 | `/init` | index the repository so `recall` and `explore` work |
+| `/goal <text> --check <cmd>` | keep working until the command passes ([goals](#goals)) |
+| `/status` | model, mode, context use and goal |
 | `/context` | what is filling the context window |
 | `/compact` | fold old steps now |
 | `/help` | all commands |
@@ -107,6 +109,35 @@ In the REPL:
 
 For a large project, index it first: `squishy --init --no-summaries` builds
 `.squishy/` without calling the model. Add `.squishy/` to your `.gitignore`.
+
+Type `/` for command completion and `@` to complete a file name. Up-arrow
+recalls earlier input (kept in `~/.squishy/history`). Ctrl-C clears the line;
+press it twice to exit.
+
+### Goals
+
+```
+/goal fix the failing tests --check python -m pytest -q
+```
+
+squishy works, runs the check, and if it fails sends the output back and keeps
+going. **The check decides when the goal is met, not the model.** It stops after
+5 rounds, or sooner if the check output does not change. `/goal` shows the
+goal, `/goal clear` drops it. Without `--check` the goal is only kept in view
+of the model. The check runs without asking, inside the sandbox if you use one.
+
+For scripts and CI, the exit status is 0 if the goal was met and 1 if not:
+
+```bash
+squishy --yolo --goal "fix the failing tests" --check "python -m pytest -q"
+```
+
+### Context and auto-compaction
+
+This is automatic. Past 60% of the window the oldest steps are folded into a
+one-line-per-step ledger (no model call); if that is not enough and use passes
+70%, the model summarises. You see `↯ context folded: …` when it happens, the
+goal survives it, and `/compact` folds on demand.
 
 ## Python API
 

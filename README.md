@@ -45,7 +45,9 @@ echo "read pyproject.toml" | squishy   # pipe mode
 
 In the REPL the bottom bar shows how full the context window is right now
 (`ctx ▰▰▱▱▱▱▱▱ 4.1K/16.4K 25%`). `/context` breaks that down (system prompt,
-task, step ledger, tool output) and `/compact` folds old steps immediately.
+tool definitions, task, step ledger, tool output) and `/compact` folds old steps
+immediately. `/goal <text> --check <cmd>` keeps working until the command passes
+([goals](docs/getting-started.md#goals)).
 `@path` attaches a file, `!cmd` runs a shell command yourself, Shift+Tab
 cycles the permission mode.
 
@@ -357,7 +359,8 @@ command output, and a workspace snapshot.
 - **Folded history** (default `context_strategy="fold"`): past 60% of the
   window, old steps collapse into a one-line-per-call ledger without a model
   call. `--context trim` keeps the last N messages instead.
-- **LLM compaction** above 70% of the window, as a last resort.
+- **LLM compaction** above 70% of the window, only if folding was not enough.
+  Both thresholds count tool definitions and the server's own token count.
 - **Error limit:** 8 consecutive tool failures stop the run.
 - **Tool output** that has to be cut keeps its head and tail, and shell output
   is saved in full to a file the model can search.
@@ -391,6 +394,8 @@ squishy/
   agent_dispatch.py # tool dispatch and display
   agent_state.py    # TaskResult, loop state, message helpers
   agent_safety.py   # capped system nudges
+  goal.py           # /goal: work until a check passes
+  repl_input.py     # tab completion
   loopguard.py      # loop detection
   degenerate.py     # repeating-stream detection
   client.py         # OpenAI-compatible client + retries
