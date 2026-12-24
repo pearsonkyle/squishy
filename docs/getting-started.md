@@ -176,8 +176,32 @@ async with squishy.chat(working_dir="/path/to/repo") as session:
     await session.send("Now add type hints")
 ```
 
-Callbacks (`on_text`, `on_event`), result fields and errors are described in
-the [README](../README.md#python-api).
+### Callbacks, results and errors
+
+`TaskResult` fields: `success`, `final_text`, `turns_used`, `tokens_used`, `files_created`, `files_edited`, `commands_run`, `elapsed_s`, `error`, `messages`.
+
+Ergonomics:
+
+- **Config precedence** — connection defaults (`model`, `base_url`, `api_key`)
+  fall back to the same env vars the CLI uses (`SQUISHY_MODEL`,
+  `SQUISHY_BASE_URL`/`OPENAI_BASE_URL`, `SQUISHY_API_KEY`/`OPENAI_API_KEY`).
+  An explicit argument always wins.
+- **Per-run mode** — pass `permission_mode=` to `run()`/`chat()` to override the
+  facade's mode for a single call (e.g. ask in `edits`, run in `yolo`).
+- **`on_text`** — streamed assistant text chunks. May be sync or async;
+  exceptions are logged, not swallowed.
+- **`on_event`** — structured lifecycle events as dicts: `{"type": "turn",
+  "turn": n}`, `{"type": "tool", "name", "args", "success"}`, `{"type": "done",
+  "success", "turns"}`. May be sync or async.
+
+### Errors
+
+Typed exceptions from `squishy.errors`:
+
+- `LLMError` — LLM call failed after retries (connection / timeout / 5xx / rate-limit exhaustion).
+- `AgentTimeout` — overall task timeout exceeded.
+- `AgentCancelled` — caller cancelled the task.
+- `BenchError` — benchmark harness setup/execution error.
 
 ## Git worker
 
