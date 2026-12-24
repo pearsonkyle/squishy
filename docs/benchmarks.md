@@ -32,9 +32,13 @@ off, 40 turns, 16k reply cap. Measured December 2026.
   that way. Counting the runs whose workspace was already right gives 19/48.
 - With 3 samples per task, a gap of one or two passes between two harnesses is
   noise.
-- goose ran with its default extensions (17 tools). Its failures were the
-  model's own: repeating an edit that changed nothing, stopping after one
-  temporary error, or ending on "next I would...". squishy's lead over it is
+- goose ran with its default extensions (17 tools). The `goose` harness now in
+  agent-loop-bench loads only the developer extension, so it will not reproduce
+  this column; that leaner setup has not been measured here and could score
+  differently.
+- goose's failures were the model's own: repeating an edit that changed
+  nothing, stopping after one temporary error, or ending on "next I
+  would...". squishy's lead over it is
   mostly the flaky-check, tab-edit and red-herring tasks (3/3 against 0/3)
   and twelve-files (3/3 against 1/3).
 - One OpenCode attempt overflowed a 64k server context. Rerunning that task's
