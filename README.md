@@ -169,6 +169,9 @@ offered a tool that can only answer "run /init first".
 `--tools graph` is a narrow profile — shell, file primitives and `explore`
 — for models that do better with a small schema.
 
+Command output too long for one result is saved in full to a temp file that the
+model can search or read, so it never has to rerun a command to see the rest.
+
 ## Permission modes
 
 Three modes; Shift+Tab cycles the first two during a session:

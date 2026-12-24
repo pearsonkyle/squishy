@@ -320,6 +320,12 @@ is resent, while an outline saves 0.4-3.7k, so an outline that forces a
 follow-up read is a net loss at every size. Above the cap the body is snipped
 anyway, so the follow-up was always going to happen.
 
+`run_command` output that had to be cut is saved whole by `tools/spill.py`
+(private dir, 8 newest, 10 MB cap) and named in `full_output`, an idea taken
+from goose. Without it the dropped middle could only be had by running the
+command again. The file name is a content hash, or every repeat would look
+new to the loop guard.
+
 ### Bench harnesses
 
 - **SWE-bench** (`bench/swebench.py`): clones repo, runs install commands, builds prompt with problem statement + failing tests + optional index recall, runs agent, captures `git diff` as patch.

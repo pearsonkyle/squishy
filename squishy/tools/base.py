@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from squishy.loopguard import LoopGuard
+from squishy.tools.spill import OutputSpill
 
 ToolRun = Callable[[dict[str, Any], "ToolContext"], Awaitable["ToolResult"]]
  
@@ -75,6 +76,7 @@ class ToolContext:
     # records a newly-created file (undo deletes it).
     undo_stack: list[tuple[str, str | None]] = field(default_factory=list)
     max_tool_output_chars: int = 32_000
+    output_spill: OutputSpill = field(default_factory=OutputSpill, repr=False)
     # Result-aware loop detection (cycles, near-repeats, stagnation). Its
     # findings ride on the tool result as a `[loop]` notice; the loop reads
     # `loop_guard.streak` to raise the sampling temperature and, when a model

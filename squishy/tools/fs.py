@@ -1187,7 +1187,8 @@ async def _search_files(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     search_path = args.get("path", ".")
     glob = args.get("glob")
  
-    abs_path, err = _safe_resolve(
+    # Scratch paths too: that is where cut command output is saved.
+    abs_path, err, _scratch = _resolve_writable(
         search_path if isinstance(search_path, str) else ".", ctx.working_dir
     )
     if err:
