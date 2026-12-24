@@ -172,6 +172,14 @@ schema only -- it adds no refusal path, and `tool_aliases.py` maps foreign tool
 vocabularies (bash, str_replace, file_path) onto the canonical names, so a model
 trained on another harness is never penalized.
 
+### Sandbox
+
+`use_sandbox` means isolated or not at all (`sandbox.py`): bubblewrap, then
+Docker, then Podman, each probed by starting it, and `SandboxUnavailable` if
+none works. Never add a fallback to the host. `.git` is mounted read-only
+because git runs programs named in its config, and `show_diff` and the user
+run git outside the sandbox.
+
 ### Sampling
 
 `temperature`, `top_p`, `top_k`, `min_p` and `extra_body` (mirrored in

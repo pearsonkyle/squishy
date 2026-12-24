@@ -62,7 +62,7 @@ Useful flags:
 --context-window N         override the detected window
 --timeout SECONDS          overall per-turn wall-clock timeout
 --request-timeout SECONDS  per-HTTP-request timeout (default 120)
---sandbox                  wrap run_command in Docker
+--sandbox                  isolate run_command (bubblewrap/Docker/Podman)
 --init                     build .squishy/index.json + graph.json before the REPL
 ```
 
@@ -339,7 +339,7 @@ command output, and a workspace snapshot.
 | `explore` | One-call code answer from the `/init` graph — source, callers, callees, impact |
 | `impact_of` | Everything that transitively depends on a symbol |
 | `repo_map` | Every file with its classes and functions |
-| `run_command` | Shell execution, sandboxed in Docker when `--sandbox` and Docker are available |
+| `run_command` | Shell execution, isolated with `--sandbox` (refused if no backend works) |
 | `undo_edit` | Revert the last edit to a file |
 | `save_note` | Persist key-value notes across conversation turns |
 | `show_diff` | Display current workspace changes as a unified diff |
@@ -361,7 +361,8 @@ command output, and a workspace snapshot.
 - **Error limit:** 8 consecutive tool failures stop the run.
 - **Tool output** that has to be cut keeps its head and tail, and shell output
   is saved in full to a file the model can search.
-- **Docker sandbox** for `run_command` with `--sandbox` when Docker is on PATH.
+- **Sandbox** for `run_command` with `--sandbox`: bubblewrap, Docker or Podman,
+  and an error if none works ([details](docs/getting-started.md#sandbox)).
 
 ## Async + retries
 
@@ -393,6 +394,7 @@ squishy/
   loopguard.py      # loop detection
   degenerate.py     # repeating-stream detection
   client.py         # OpenAI-compatible client + retries
+  sandbox.py        # bubblewrap / Docker / Podman isolation
   config.py         # env vars, permission modes, tuning knobs
   context.py        # system prompt, history folding and compaction
   tool_restrictions.py  # per-mode tool allowlists

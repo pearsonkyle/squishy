@@ -23,6 +23,7 @@ from squishy.agent import Agent, TaskResult
 from squishy.client import Client
 from squishy.config import MODES, Config, PermissionMode
 from squishy.display import Stats
+from squishy.sandbox import detect_backend
 from squishy.tool_restrictions import TOOL_PROFILES
 
 log = logging.getLogger("squishy.api")
@@ -145,6 +146,8 @@ class Squishy:
                 f"tool_profile must be one of {sorted(TOOL_PROFILES)}, "
                 f"got {self.tool_profile!r}"
             )
+        if self.use_sandbox:
+            detect_backend(self.sandbox_image)
         self._client = Client(
             base_url=self.base_url,
             api_key=self.api_key,

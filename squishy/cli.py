@@ -25,8 +25,9 @@ from squishy.client import LOCAL_ENDPOINTS, Client, probe_endpoints
 from squishy.config import Config
 from squishy.context import context_breakdown
 from squishy.display import MODE_COLORS, Display, Stats, context_meter, fmt_tokens
-from squishy.errors import AgentCancelled, AgentTimeout, LLMError
+from squishy.errors import AgentCancelled, AgentTimeout, LLMError, SandboxUnavailable
 from squishy.file_browser import format_reference_list, inject_references_with_missing
+from squishy.sandbox import detect_backend
 from squishy.session import (
     create_session,
     export_training_to_file,
@@ -132,7 +133,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     run.add_argument("--edits", action="store_true", help="Start in edits mode (default; asks before shell)")
     run.add_argument("--yolo", action="store_true", help="Start in yolo mode (no prompts)")
     run.add_argument("--timeout", type=float, default=None, help="Task timeout in seconds")
-    run.add_argument("--sandbox", action="store_true", help="Run shell commands in Docker")
+    run.add_argument("--sandbox", action="store_true", help="Isolate shell commands (bubblewrap, Docker or Podman)")
     run.add_argument("--no-sandbox", action="store_true", help="Run shell commands directly (default)")
 
     idx = p.add_argument_group("repo index")
@@ -284,6 +285,12 @@ async def _amain() -> None:
     args = _parse_args(sys.argv[1:])
     cfg = _build_config(args)
     display = Display()
+    if cfg.use_sandbox:
+        try:
+            detect_backend(cfg.sandbox_image)
+        except SandboxUnavailable as error:
+            display.error(str(error))
+            raise SystemExit(2) from None
     display.set_mode(cfg.permission_mode)
     client = _make_client(cfg, args)
 

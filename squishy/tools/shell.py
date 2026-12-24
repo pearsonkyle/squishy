@@ -1,4 +1,4 @@
-"""Async shell execution tool. Docker sandbox when available, subprocess otherwise."""
+"""Async shell execution tool. Sandboxed (see squishy.sandbox) when asked."""
  
 from __future__ import annotations
 
@@ -6,9 +6,10 @@ import asyncio
 import hashlib
 import os
 import re
-import shutil
 from typing import Any
 
+from squishy.errors import SandboxUnavailable
+from squishy.sandbox import command_argv, detect_backend
 from squishy.tools.base import Tool, ToolContext, ToolResult
 
 DEFAULT_TIMEOUT = 60
@@ -16,10 +17,6 @@ OUTPUT_CAP_STDOUT = 8000
 OUTPUT_CAP_STDERR = 4000
 # Max lines to keep per individual failure block in pytest output.
 _PYTEST_FAILURE_BLOCK_CAP = 40
-# Host env vars that are safe to forward into the sandbox. Everything else
-# (API keys, tokens, local paths) is dropped so a stray `env` call can't
-# exfiltrate the agent's credentials.
-SANDBOX_ALLOWED_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TERM")
 
 
 def _cap_output(raw: bytes, cap: int) -> tuple[str, bool]:
@@ -217,11 +214,6 @@ def _extract_test_failures(output: str) -> dict[str, Any] | None:
     }
 
 
-def _docker_available() -> bool:
-    return shutil.which("docker") is not None
- 
- 
-
 # `cd /repo &&` prefixes and `| head -N` tails vary while the underlying query
 # does not, so a model can loop forever without ever repeating a command
 # byte-for-byte. Normalizing both is what lets repeat detection see the loop.
@@ -258,19 +250,19 @@ async def _run_command(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     else:
         cwd = ctx.working_dir
  
-    sandboxed = ctx.use_sandbox and _docker_available()
-
+    sandboxed = ctx.use_sandbox
     if sandboxed:
-        exec_args = [
-            "docker", "run", "--rm",
-            "-v", f"{ctx.working_dir}:/work",
-            "-w", "/work",
-            "--network=none",
-            ctx.sandbox_image,
-            "sh", "-c", command,
-        ]
+        try:
+            # The probe starts a process, so keep it off the event loop.
+            backend = await asyncio.to_thread(detect_backend, ctx.sandbox_image)
+        except SandboxUnavailable as error:
+            return ToolResult(False, error=str(error))
+        exec_args = command_argv(
+            backend, command, ctx.working_dir, cwd, ctx.sandbox_image,
+            ctx.scratch_files,
+        )
         exec_cwd = ctx.working_dir
-        exec_env = {k: v for k, v in os.environ.items() if k in SANDBOX_ALLOWED_ENV}
+        exec_env = None  # the sandbox sets its own environment
     else:
         exec_args = ["sh", "-c", command]
         exec_cwd = cwd
@@ -303,7 +295,7 @@ async def _run_command(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     if sandboxed and proc.returncode == 127:
         hint = (
             " (command not found in sandbox — "
-            "try --no-sandbox or install the tool in the sandbox image)"
+            "the sandbox holds only the system tools and the working directory)"
         )
 
     # Use smart pytest truncation when output looks like pytest.
