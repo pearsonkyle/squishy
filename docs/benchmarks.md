@@ -49,7 +49,33 @@ sampling, `max_turns` 20:
 
 Four questions and two seeds is a small sample at temperature 1.0, where one
 run's path differs a lot from the next. The index clearly saves tokens and time
-against no index. The last two rows are not distinguishable: 0.5.0 makes single
-`explore` results much shorter (`dispatch`: 8.2k to 2.0k characters) and finds
-code from a description, but that has not yet shown up as better answers. The
-model usually calls `recall` first, which does not use the new text search.
+against no index. The last two rows are not distinguishable.
+
+### `recall` with description search
+
+The model often reaches for `recall` before `explore`, so `recall` now uses the
+text search too. Same four questions, 6 seeds each, both arms run on the same
+frozen copy of the repository:
+
+| | correct | turns, median | tokens, median | tokens, total | time, median |
+|---|---|---|---|---|---|
+| before | 10/24 | 5 | 22.5k | 615k | 92 s |
+| after | 15/24 | 4 | 19.9k | 560k | 107 s |
+
+| question | before | after |
+|---|---|---|
+| loop temperature | 2/6 | 5/6 |
+| callers of the history fold | 5/6 | 4/6 |
+| retry note | 0/6 | 1/6 |
+| stream repeating itself | 3/6 | 5/6 |
+
+More answers were right in fewer turns, but 24 runs cannot rule out chance
+(Fisher exact test, p = 0.25), and the median run was slower.
+
+Retrieval alone, without a model (`scripts/retrieval/eval_recall.py`):
+
+| queries | before | after |
+|---|---|---|
+| 20 descriptions, right symbol in top 5 | 9 | 11 |
+| 10 held-out descriptions, right symbol in top 5 | 5 | 6 |
+| 6 symbol names, right symbol first | 5 | 6 |
